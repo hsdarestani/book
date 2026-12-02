@@ -58,6 +58,8 @@ def collect(request):
         return _reply({'ok': False}, 403)
     if request.method == 'OPTIONS':
         return _reply({'ok': True}, origin=origin)
+    if request.headers.get('Content-Length', '').isdigit() and int(request.headers['Content-Length']) > 1024:
+        return _reply({'ok': False}, 413, origin)
     if len(request.body) > 1024:
         return _reply({'ok': False}, 413, origin)
     try:
@@ -90,7 +92,7 @@ def collect(request):
             campaign=campaign,
             creative=creative if isinstance(creative, str) and creative in CREATIVES and source == 'meta' else '',
             source='meta' if source == 'meta' else 'direct_other',
-            device=device if device in ('mobile', 'desktop', 'tablet') else 'unknown',
+            device=device if isinstance(device, str) and device in ('mobile', 'desktop', 'tablet') else 'unknown',
         )
         return _reply({'ok': True, 'token': str(visit.token)}, origin=origin)
     token = _token(data.get('token'))
@@ -99,7 +101,7 @@ def collect(request):
     with transaction.atomic():
         visit = MarketingVisit.objects.select_for_update().filter(token=token).first()
         if not visit:
-            return _reply({'ok': False}, 404, origin)
+            return _reply({'ok': True} if action == 'revoke' else {'ok': False}, 200 if action == 'revoke' else 404, origin)
         if action == 'revoke':
             visit.delete()
             return _reply({'ok': True}, origin=origin)
@@ -242,6 +244,10 @@ def dashboard(request):
     paid = qs.filter(source='meta', creative__in=CREATIVES)
     paid_stats = _metrics(paid, ads)
     stats['cpa'] = paid_stats['cpa']
+    # Display cost-per-booking only when each expected ad/day has imported metrics.
+    expected_ads = 4 if campaign in CAMPAIGNS else 8
+    if ads.count() != expected_ads * days:
+        stats['cpa'] = None
     rows = []
     for code, label in CAMPAIGNS.items():
         if campaign in CAMPAIGNS and campaign != code:
@@ -249,6 +255,8 @@ def dashboard(request):
         for ad in sorted(CREATIVES) + ['']:
             s = _metrics(qs.filter(campaign=code, creative=ad),
                          ads.filter(campaign=code, creative=ad))
+            if ad and ads.filter(campaign=code, creative=ad).count() != days:
+                s['cpa'] = None
             if s['visits'] or s['impressions'] is not None:
                 rows.append({'label': label, 'creative': ad or 'Ohne Zuordnung', **s})
     return render(request, 'booking/marketing_dashboard.html', {

@@ -37,3 +37,13 @@ class MarketingAnalyticsTests(TestCase):
         staff.is_superuser=True
         staff.save(update_fields=['is_superuser'])
         self.assertEqual(self.client.get(url).status_code,200)
+
+    def test_collection_disabled_by_default(self):
+        with override_settings(MARKETING_ANALYTICS_ENABLED=False):
+            self.assertEqual(self.post({'event':'consent','consent':True,'campaign':'ae_dec26_c01'}).status_code,503)
+        self.assertFalse(MarketingVisit.objects.exists())
+
+    def test_invalid_payload_and_unknown_token(self):
+        self.assertEqual(self.post({'event':'consent','consent':True,'campaign':['bad']}).status_code,400)
+        self.assertEqual(self.post({'event':'revoke','token':str(uuid.uuid4())}).status_code,200)
+        self.assertEqual(self.post({'event':'scroll','token':str(uuid.uuid4()),'value':50}).status_code,404)

@@ -20,8 +20,9 @@
   button.textContent = 'Analyse-Einwilligung widerrufen';
   button.style.cssText = 'display:block;margin:16px auto;padding:10px;background:transparent;border:1px solid #999;border-radius:6px;color:inherit';
   button.addEventListener('click', async () => {
-    const ok = await send('revoke');
+    const old = token;
     token = null;
+    const ok = await fetch('/api/marketing/event/', {method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:old,event:'revoke'}),keepalive:true}).then(r=>r.ok).catch(()=>false);
     button.textContent = ok ? 'Analyse widerrufen' : 'Analyse beendet; Löschung nicht bestätigt';
     button.disabled = true;
   });
