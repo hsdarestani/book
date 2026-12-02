@@ -1,0 +1,33 @@
+name: Marketing Analytics production read-only preflight
+on:
+  push:
+    branches: [ops/marketing-analytics-preflight-20261202]
+    paths: ['.github/workflows/marketing-analytics-preflight.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 2m
+          script: |
+            set -euo pipefail
+            app=/opt/aesthetic-book/app
+            env=/etc/aesthetic-book.env
+            printf 'BOOK_LIVE_SHA='
+            git -C "$app" rev-parse HEAD
+            if [[ -z "$(git -C "$app" status --porcelain --untracked-files=no)" ]]; then echo TRACKED_TREE_CLEAN=yes; else echo TRACKED_TREE_CLEAN=no; fi
+            systemctl is-active --quiet aesthetic-book && echo BOOK_SERVICE_ACTIVE=yes
+            curl --silent --fail --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null && echo BOOK_HEALTH_OK=yes
+            if grep -Eq '^MARKETING_META_READ_TOKEN=.+$' "$env"; then echo META_READ_TOKEN_CONFIGURED=yes; else echo META_READ_TOKEN_CONFIGURED=no; fi
+            if grep -Eq '^MARKETING_META_GRAPH_VERSION=.+$' "$env"; then echo META_GRAPH_VERSION_CONFIGURED=yes; else echo META_GRAPH_VERSION_CONFIGURED=no; fi
+            if grep -Eq '^MARKETING_ANALYTICS_ENABLED=1$' "$env"; then echo COLLECTION_ENABLED=yes; else echo COLLECTION_ENABLED=no; fi
+            runuser -u aestheticbook -- bash -c 'set -ae; source "$1"; cd "$2"; /opt/aesthetic-book/venv/bin/python manage.py showmigrations booking' bash "$env" "$app" | tail -10
+            if systemctl is-active --quiet aesthetic-book-marketing-purge.timer; then echo PURGE_TIMER_ACTIVE=yes; else echo PURGE_TIMER_ACTIVE=no; fi
+            df -Pm "$app" | awk 'NR==2 {print "FREE_DISK_MB=" $4}'
