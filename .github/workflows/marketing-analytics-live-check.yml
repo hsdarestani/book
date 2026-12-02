@@ -1,0 +1,76 @@
+name: Marketing live integration verification and encrypted snapshot key
+on:
+  push:
+    branches: [ops/marketing-analytics-release-20261202]
+    paths: ['.github/workflows/marketing-analytics-live-check.yml']
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Live consent and booking click verification
+        run: |
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              for slug,campaign in [('faltenbehandlung','ae_dec26_c01'),('infusion','ae_dec26_c02')]:
+                  context=browser.new_context(viewport={'width':390,'height':844})
+                  page=context.new_page()
+                  url=f'https://a-esthetic.de/kampagne/{slug}/?utm_source=meta&utm_campaign={campaign}&utm_content=a01'
+                  page.goto(url,wait_until='domcontentloaded')
+                  banner=page.locator('.ae-consent')
+                  banner.wait_for(state='visible')
+                  assert 'Optionale Webanalyse' in banner.inner_text()
+                  page.locator('[data-ae-reject]').click()
+                  banner.wait_for(state='hidden')
+                  assert not page.locator('a[href^="https://book.a-esthetic.de/"]').first.get_attribute('href').count('ae_analytics=')
+                  page.locator('.ae-analytics-settings').click()
+                  with page.expect_response(lambda r:'/api/marketing/event/' in r.url and r.request.method=='POST' and r.status==200) as r:
+                      page.locator('[data-ae-accept]').click()
+                  token=r.value.json()['token']
+                  try:
+                      banner.wait_for(state='hidden')
+                      booking=page.locator('a[href^="https://book.a-esthetic.de/"]').first
+                      assert 'ae_analytics=' in booking.get_attribute('href')
+                      with page.expect_response(lambda r:'/api/marketing/event/' in r.url and r.request.method=='POST' and 'booking_start' in (r.request.post_data or '') and r.status==200):
+                          booking.click()
+                      page.wait_for_url('https://book.a-esthetic.de/**')
+                      button=page.get_by_role('button',name='Analyse-Einwilligung widerrufen')
+                      button.wait_for(state='visible')
+                      with page.expect_response(lambda r:'/api/marketing/event/' in r.url and r.request.method=='POST' and 'revoke' in (r.request.post_data or '') and r.status==200):
+                          button.click()
+                      print('LIVE_REJECT_ACCEPT_BOOKING_START_REVOKE_OK',slug)
+                  finally:
+                      # Always remove the synthetic consent record, even on a failed assertion.
+                      context.request.post('https://book.a-esthetic.de/api/marketing/event/',headers={'Origin':'https://a-esthetic.de'},data={'event':'revoke','token':token})
+                      context.close()
+              browser.close()
+          PY
+  public-key:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 2m
+          script: |
+            set -euo pipefail
+            umask 077
+            install -d -o aestheticbook -g aestheticbook -m 0700 /opt/aesthetic-book/marketing-sync
+            key=/opt/aesthetic-book/marketing-sync/snapshot-key.pem
+            if ! test -s "$key"; then
+              runuser -u aestheticbook -- openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$key" 2>/dev/null
+            fi
+            test "$(stat -c '%a' "$key")" = 600
+            openssl pkey -in "$key" -pubout
+            echo PUBLIC_ENCRYPTION_KEY_READY
