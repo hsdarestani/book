@@ -512,6 +512,29 @@ class MarketingAdDaily(models.Model):
     spend = models.DecimalField(max_digits=12, decimal_places=2)
     impressions = models.PositiveBigIntegerField()
     clicks = models.PositiveBigIntegerField()
+    fetched_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=['day', 'campaign', 'creative'], name='marketing_daily_unique')]
+
+
+class MarketingBookingClickDaily(models.Model):
+    """Daily totals only. No visitor IDs, request metadata, or booking relations."""
+    day = models.DateField()
+    campaign = models.CharField(max_length=32)
+    count = models.PositiveBigIntegerField(default=0)
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['day','campaign'],name='marketing_booking_click_day_unique')]
+
+
+class MarketingSiteDaily(models.Model):
+    """Separate external aggregate reports; unique users are per day only."""
+    day = models.DateField()
+    source = models.CharField(max_length=12)
+    views = models.PositiveBigIntegerField()
+    users = models.PositiveBigIntegerField()
+    events = models.PositiveBigIntegerField(null=True, blank=True)
+    sessions = models.PositiveBigIntegerField(null=True, blank=True)
+    fetched_at = models.DateTimeField()
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['day','source'],name='marketing_site_day_source_unique')]

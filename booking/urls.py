@@ -9,6 +9,7 @@ from .goae_assistant import goae_assistant
 
 app_name = 'booking'
 urlpatterns = [
+    path('r/<slug:code>/', marketing_views.booking_redirect, name='marketing_booking_redirect'),
     path('verwaltung/marketing/', marketing_views.dashboard, name='marketing_dashboard'),
     path('api/marketing/event/', marketing_views.collect, name='marketing_collect'),
     path('api/mobile/staff/<slug:action>/', mobile_staff_api.workspace),

@@ -47,3 +47,19 @@ class MarketingAnalyticsTests(TestCase):
         self.assertEqual(self.post({'event':'consent','consent':True,'campaign':['bad']}).status_code,400)
         self.assertEqual(self.post({'event':'revoke','token':str(uuid.uuid4())}).status_code,200)
         self.assertEqual(self.post({'event':'scroll','token':str(uuid.uuid4()),'value':50}).status_code,404)
+
+    def test_aggregate_redirect_no_consent_or_session(self):
+        from .models import MarketingBookingClickDaily
+        with override_settings(MARKETING_ANALYTICS_ENABLED=False):
+            url=reverse('booking:marketing_booking_redirect',args=['c01'])
+            r=self.client.get(url+'?ignored=private',HTTP_SEC_FETCH_MODE='navigate',HTTP_SEC_FETCH_USER='?1')
+            self.assertEqual(r.status_code,302)
+            self.assertEqual(r['Location'],'https://book.a-esthetic.de/')
+            self.assertEqual(r['Referrer-Policy'],'no-referrer')
+            self.assertFalse(r.cookies)
+            self.client.head(url)
+            self.client.get(url,HTTP_SEC_PURPOSE='prefetch')
+            self.client.get(url,HTTP_SEC_FETCH_MODE='cors')
+            self.assertEqual(MarketingBookingClickDaily.objects.get(campaign='ae_dec26_c01').count,1)
+            self.assertFalse(MarketingVisit.objects.exists())
+            self.assertEqual(self.client.get(reverse('booking:marketing_booking_redirect',args=['invalid'])).status_code,404)

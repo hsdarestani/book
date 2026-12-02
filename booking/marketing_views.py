@@ -11,8 +11,8 @@ from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
 from django.core.cache import cache
 from django.db import transaction
-from django.db.models import Count, Q, Sum, Avg
-from django.http import HttpResponseForbidden, JsonResponse
+from django.db.models import Count, Q, Sum, Avg, F, Max
+from django.http import HttpResponseForbidden, JsonResponse, HttpResponseRedirect, Http404
 from django.shortcuts import render, redirect
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -21,7 +21,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from .admin_dashboard_views import _is_view_only
-from .models import MarketingVisit, MarketingAdDaily
+from .models import MarketingVisit, MarketingAdDaily, MarketingBookingClickDaily, MarketingSiteDaily
 
 CAMPAIGNS = {'ae_dec26_c01': 'Faltenbehandlung', 'ae_dec26_c02': 'Infusionstherapie'}
 CREATIVES = {'a01', 'a02', 'a03', 'a04'}
@@ -30,6 +30,34 @@ LANDINGS = {'https://a-esthetic.de', 'https://www.a-esthetic.de'}
 RETENTION = timedelta(days=30)
 SESSION_AGE = timedelta(hours=24)
 log = logging.getLogger(__name__)
+
+
+# Static opaque route codes, identical for everyone, no cookies or URL identifiers.
+CLICK_ROUTES = {'c01':'ae_dec26_c01','c02':'ae_dec26_c02'}
+
+
+@never_cache
+@require_http_methods(['GET','HEAD'])
+def booking_redirect(request, code):
+    campaign = CLICK_ROUTES.get(code)
+    if not campaign:
+        raise Http404()
+    # Ignore query parameters, prefetch and non-navigation requests; never access
+    # cookies, IP, user agent, referrer, session, patient or appointment records.
+    purpose = ' '.join((request.headers.get('Purpose',''),request.headers.get('Sec-Purpose',''))).lower()
+    mode = request.headers.get('Sec-Fetch-Mode','')
+    user = request.headers.get('Sec-Fetch-User','')
+    if request.method == 'GET' and 'prefetch' not in purpose and 'prerender' not in purpose and mode in ('','navigate') and user in ('','?1'):
+        try:
+            with transaction.atomic():
+                row,_ = MarketingBookingClickDaily.objects.get_or_create(day=timezone.localdate(),campaign=campaign)
+                MarketingBookingClickDaily.objects.filter(pk=row.pk).update(count=F('count')+1)
+        except Exception:
+            log.warning('Aggregate booking counter unavailable; redirect preserved')
+    response = HttpResponseRedirect('https://book.a-esthetic.de/')
+    response['Referrer-Policy']='no-referrer'
+    response['X-Robots-Tag']='noindex, nofollow'
+    return response
 
 
 def _token(value):
@@ -207,7 +235,7 @@ def _import_csv(upload):
     with transaction.atomic():
         for day, campaign, creative, spend, imp, clicks in rows:
             MarketingAdDaily.objects.update_or_create(day=day, campaign=campaign, creative=creative,
-                defaults={'spend': spend, 'impressions': imp, 'clicks': clicks})
+                defaults={'spend': spend, 'impressions': imp, 'clicks': clicks, 'fetched_at':timezone.now()})
 
 
 @never_cache
@@ -223,7 +251,7 @@ def dashboard(request):
             return redirect('/verwaltung/marketing/?imported=1')
         except (ValueError, TypeError, UnicodeError, InvalidOperation, OverflowError):
             error = 'Import fehlgeschlagen. Bitte CSV-Format und Werte prüfen.'
-    days = {'7': 7, '14': 14, '30': 30}.get(request.GET.get('days'), 30)
+    days = {'1': 1, '7': 7, '14': 14, '30': 30}.get(request.GET.get('days'), 1)
     campaign = request.GET.get('campaign', '')
     source = request.GET.get('source', '')
     device = request.GET.get('device', '')
@@ -259,10 +287,25 @@ def dashboard(request):
                 s['cpa'] = None
             if s['visits'] or s['impressions'] is not None:
                 rows.append({'label': label, 'creative': ad or 'Ohne Zuordnung', **s})
+    # Website and anonymous redirect totals are independent of consent-based visits.
+    # No device/source attribution is possible for these aggregate counters.
+    totals = MarketingBookingClickDaily.objects.filter(day__gte=start,day__lte=timezone.localdate())
+    if campaign in CAMPAIGNS:
+        totals=totals.filter(campaign=campaign)
+    grouped={x['campaign']:x['total'] for x in totals.values('campaign').annotate(total=Sum('count'))}
+    click_rows=[{'label':label,'count':grouped.get(code,0)} for code,label in CAMPAIGNS.items() if not campaign or campaign==code]
+    site_rows=[]
+    for src,label in [('ga4','Google Analytics 4'),('jetpack','WordPress / Jetpack')]:
+        site=MarketingSiteDaily.objects.filter(source=src,day__gte=start,day__lte=timezone.localdate())
+        today=site.filter(day=timezone.localdate()).first()
+        a=site.aggregate(views=Sum('views'),events=Sum('events'),sessions=Sum('sessions'),updated=Max('fetched_at'))
+        site_rows.append({'label':label,**a,'today_users':today.users if today else None,'today_views':today.views if today else None})
     return render(request, 'booking/marketing_dashboard.html', {
         'stats': stats, 'rows': rows, 'campaigns': CAMPAIGNS.items(),
         'days': days, 'campaign': campaign, 'source': source, 'device': device,
         'error': error, 'imported': request.GET.get('imported') == '1', 'view_only': False,
         'section_title': 'Marketing & Analytics',
         'collection_enabled': getattr(settings, 'MARKETING_ANALYTICS_ENABLED', False),
+        'aggregate_clicks': sum(r['count'] for r in click_rows), 'click_rows':click_rows,
+        'site_rows':site_rows, 'meta_updated': ads.aggregate(updated=Max('fetched_at'))['updated'],
     })
