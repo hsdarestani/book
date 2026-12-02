@@ -30,7 +30,7 @@ jobs:
             git -C "$app" fetch --no-tags origin "$BOOK_TOOLS_REF" "$BOOK_TARGET"
             tools="$(mktemp -d)"
             trap 'rm -rf -- "$tools"' EXIT
-            for name in book_phase_a_release.sh marketing_web_release.sh marketing_scope.txt check_marketing_schema.py book_phase_a_smoke.py; do
+            for name in book_phase_a_release.sh marketing_web_release.sh marketing_scope.txt check_marketing_schema.py backup_marketing_db.py book_phase_a_smoke.py; do
               git -C "$app" show "$BOOK_TOOLS_REF:ops/marketing-release/$name" > "$tools/$name"
             done
             bash "$tools/marketing_web_release.sh" "$BOOK_BASELINE" "$BOOK_TARGET"

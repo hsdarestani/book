@@ -10,15 +10,11 @@ prepare_candidate() {
   # A verified PostgreSQL backup is mandatory before the additive migration.
   (
     umask 077
-    set -ae
-    source "$env_file"
-    [[ "${DB_ENGINE:-}" == postgresql ]]
-    export PGDATABASE="${DB_NAME:-aestheticbook}" PGUSER="${DB_USER:-aestheticbook}" PGPASSWORD="${DB_PASSWORD:-}"
-    export PGHOST="${DB_HOST:-}" PGPORT="${DB_PORT:-}"
-    pg_dump --format=custom --no-owner --no-acl > "$snapshot/booking-db.dump"
-    test -s "$snapshot/booking-db.dump"
-    pg_restore --list "$snapshot/booking-db.dump" > "$snapshot/booking-db.catalog"
-    grep -q 'TABLE DATA' "$snapshot/booking-db.catalog"
+    # Match the service's OS identity and use Django's exact connection settings.
+    django_at "$stage" shell --no-imports < "$tools_dir/backup_marketing_db.py" > "$snapshot/booking-db.dump" || exit 1
+    test -s "$snapshot/booking-db.dump" || exit 1
+    pg_restore --list "$snapshot/booking-db.dump" > "$snapshot/booking-db.catalog" || exit 1
+    grep -q 'TABLE DATA' "$snapshot/booking-db.catalog" || exit 1
   ) || return 1
   django_at "$stage" migrate booking 0040_marketing_analytics --noinput || return 1
   django_at "$stage" shell < "$tools_dir/book_phase_a_smoke.py"
