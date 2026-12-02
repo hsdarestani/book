@@ -78,6 +78,7 @@
     if (step <= 4 && !canGo(step)) return;
     clearError();
     state.currentStep = step;
+    if (step <= 4) window.AestheticAnalytics?.step(step);
     state.maxStep = Math.max(state.maxStep, Math.min(step, 4));
     $$('.step').forEach((x) => x.classList.toggle('is-active', Number(x.dataset.step) === step));
     updateProgress(step);
@@ -319,6 +320,7 @@
     const raw = Object.fromEntries(new FormData(form).entries());
     const data = {
       ...raw,
+      ...(window.AestheticAnalytics?.token() ? {analytics_token: window.AestheticAnalytics.token()} : {}),
       service_id: state.service.id,
       staff_id: state.staff.id,
       starts_at: state.startsAt,

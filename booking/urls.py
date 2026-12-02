@@ -1,5 +1,6 @@
 from django.urls import path
 
+from . import marketing_views
 from . import mobile_staff_api
 from . import staff_patient_search
 from . import email_cancellation, record_views, doctor_views, admin_dashboard_views, admin_more_views, admin_views, api, app_admin_api, app_management_views, app_wallet_views, auth_views, calendar, calendar_admin_api, internal_api, internal_app_api, desktop_notifications, invoice_bridge, goae_quote_views, intake_forms, mobile_api, patient_portal, patient_portal_api, patient_routes, patient_identity_views, referral_relay, views
@@ -8,6 +9,8 @@ from .goae_assistant import goae_assistant
 
 app_name = 'booking'
 urlpatterns = [
+    path('verwaltung/marketing/', marketing_views.dashboard, name='marketing_dashboard'),
+    path('api/marketing/event/', marketing_views.collect, name='marketing_collect'),
     path('api/mobile/staff/<slug:action>/', mobile_staff_api.workspace),
     path('api/mobile/staff/forms/<int:ident>/', mobile_staff_api.workspace, {'action':'form'}),
     path('api/mobile/staff/forms/<int:ident>/pdf/', mobile_staff_api.workspace, {'action':'form-pdf'}),

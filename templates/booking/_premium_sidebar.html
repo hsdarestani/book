@@ -15,6 +15,7 @@
     <div class="premium-sidebar-rule" aria-hidden="true"></div>
     <a href="/verwaltung/app/referrals/" {% if active == 'referrals' %}aria-current="page"{% endif %}><span aria-hidden="true">♧</span>Empfehlungen</a>
     <a href="/verwaltung/app/hero/" {% if active == 'hero' %}aria-current="page"{% endif %}><span aria-hidden="true">▧</span>Startseitenbilder</a>
+    {% if request.user.is_superuser or request.session.aplus_app_admin %}<a href="/verwaltung/marketing/" {% if active == 'marketing' %}aria-current="page"{% endif %}><span aria-hidden="true">▥</span>Marketing &amp; Analytics</a>{% endif %}
     <a href="/verwaltung/mehr/" {% if active == 'more' %}aria-current="page"{% endif %}><span aria-hidden="true">☷</span>Kampagnen & Vorlagen</a>
     <a href="/verwaltung/einstellungen/" {% if active == 'settings' %}aria-current="page"{% endif %}><span aria-hidden="true">⚙</span>Einstellungen</a>
     {% endif %}

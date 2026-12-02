@@ -480,3 +480,38 @@ class StaffBookingAlert(models.Model):
     email_sent_at = models.DateTimeField(null=True, blank=True)
     attempts = models.PositiveIntegerField(default=0)
     next_attempt_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+
+class MarketingVisit(models.Model):
+    """Short-lived, consented first-party attribution; never exported to ad platforms."""
+    token = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    campaign = models.CharField(max_length=32)
+    creative = models.CharField(max_length=8, blank=True)
+    source = models.CharField(max_length=16)
+    device = models.CharField(max_length=12)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    last_seen = models.DateTimeField(default=timezone.now)
+    scroll = models.PositiveSmallIntegerField(default=0)
+    engaged_seconds = models.PositiveIntegerField(default=0)
+    price_view = models.BooleanField(default=False)
+    review_click = models.BooleanField(default=False)
+    booking_click = models.BooleanField(default=False)
+    booking_start = models.BooleanField(default=False)
+    booking_step = models.PositiveSmallIntegerField(default=0)
+    appointment = models.OneToOneField(Appointment, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+
+    class Meta:
+        indexes = [models.Index(fields=['campaign', 'created_at'], name='marketing_campaign_date_idx')]
+
+
+class MarketingAdDaily(models.Model):
+    """Aggregate ad metrics, imported from Meta's daily reporting export."""
+    day = models.DateField()
+    campaign = models.CharField(max_length=32)
+    creative = models.CharField(max_length=8)
+    spend = models.DecimalField(max_digits=12, decimal_places=2)
+    impressions = models.PositiveBigIntegerField()
+    clicks = models.PositiveBigIntegerField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['day', 'campaign', 'creative'], name='marketing_daily_unique')]

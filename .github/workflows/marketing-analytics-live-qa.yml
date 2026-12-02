@@ -1,0 +1,28 @@
+name: Marketing Analytics live baseline QA
+on:
+  push:
+    branches: [release/marketing-analytics-web-20261202]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  focused:
+    runs-on: ubuntu-24.04
+    env:
+      DJANGO_DEBUG: '1'
+      DJANGO_ALLOWED_HOSTS: 'localhost,127.0.0.1,testserver'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py migrate --noinput
+          python manage.py test booking.test_marketing_analytics booking.tests booking.test_booking_reservation_duration booking.test_cors_app_origin --noinput
+          node --check static/booking/marketing-booking.js
+          node --check static/booking/app.js
+          python manage.py collectstatic --noinput
