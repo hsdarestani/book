@@ -1,0 +1,37 @@
+name: Guarded marketing web dashboard release
+on:
+  push:
+    branches: [ops/marketing-analytics-release-20261202]
+    paths: ['.github/workflows/marketing-analytics-release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      BOOK_BASELINE: 95cd6fecf55ee4b45cf2a5b7675fc85e9870373e
+      BOOK_TARGET: be003aed67442cc8ce156f6796944a5b13e6130d
+      BOOK_TOOLS_REF: ${{ github.sha }}
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 15m
+          envs: BOOK_BASELINE,BOOK_TARGET,BOOK_TOOLS_REF
+          script: |
+            set -euo pipefail
+            app=/opt/aesthetic-book/app
+            git -C "$app" fetch --no-tags origin "$BOOK_TOOLS_REF" "$BOOK_TARGET"
+            tools="$(mktemp -d)"
+            trap 'rm -rf -- "$tools"' EXIT
+            for name in book_phase_a_release.sh marketing_web_release.sh marketing_scope.txt check_marketing_schema.py book_phase_a_smoke.py; do
+              git -C "$app" show "$BOOK_TOOLS_REF:ops/marketing-release/$name" > "$tools/$name"
+            done
+            bash "$tools/marketing_web_release.sh" "$BOOK_BASELINE" "$BOOK_TARGET"
+            echo 'MARKETING_DASHBOARD_DEPLOYED_COLLECTION_DISABLED'
