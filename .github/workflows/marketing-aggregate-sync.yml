@@ -1,0 +1,59 @@
+name: Import encrypted marketing aggregates
+on:
+  push:
+    branches: [ops/marketing-aggregate-sync]
+    paths: ['ops/marketing-sync/snapshot.enc.json']
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-24.04
+    env:
+      SYNC_REF: ${{ github.sha }}
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 3m
+          envs: SYNC_REF
+          script: |
+            set -euo pipefail
+            umask 077
+            app=/opt/aesthetic-book/app
+            test -f "$app/booking/management/commands/import_marketing_snapshot.py"
+            git -C "$app" fetch --no-tags origin "$SYNC_REF"
+            tmp="$(mktemp -d)"
+            trap 'rm -rf -- "$tmp"' EXIT
+            git -C "$app" show "$SYNC_REF:ops/marketing-sync/snapshot.enc.json" > "$tmp/snapshot.enc.json"
+            git -C "$app" show "$SYNC_REF:ops/marketing-sync/decrypt_snapshot.py" > "$tmp/decrypt_snapshot.py"
+            python3 "$tmp/decrypt_snapshot.py" "$tmp/snapshot.enc.json" | runuser -u aestheticbook -- bash -c 'set -ae; source /etc/aesthetic-book.env; cd /opt/aesthetic-book/app; exec /opt/aesthetic-book/venv/bin/python manage.py import_marketing_snapshot'
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+            echo MARKETING_SNAPSHOT_IMPORT_OK
+  verify-landing:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Confirm live buttons and redirect without generating clicks
+        run: |
+          python - <<'PY'
+          from urllib.request import urlopen,Request,build_opener,HTTPRedirectHandler
+          from urllib.error import HTTPError
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          for slug,code in [('faltenbehandlung','c01'),('infusion','c02')]:
+              with urlopen(f'https://a-esthetic.de/kampagne/{slug}/?verify=106',timeout=15) as r:
+                  html=r.read().decode()
+              assert html.count(f'href="https://book.a-esthetic.de/r/{code}/"')==4
+              assert 'ae-consent' not in html and 'ae_analytics=' not in html
+              try:
+                  build_opener(NoRedirect()).open(Request(f'https://book.a-esthetic.de/r/{code}/',method='HEAD'),timeout=10)
+                  raise AssertionError('Expected redirect')
+              except HTTPError as r:
+                  assert r.code==302 and r.headers['Location']=='https://book.a-esthetic.de/'
+              print('LANDING_BUTTONS_AND_REDIRECT_OK',slug)
+          PY
