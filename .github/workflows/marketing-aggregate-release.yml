@@ -1,0 +1,37 @@
+name: Guarded aggregate click dashboard release
+on:
+  push:
+    branches: [ops/marketing-analytics-release-20261202]
+    paths: ['.github/workflows/marketing-aggregate-release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      BOOK_BASELINE: be003aed67442cc8ce156f6796944a5b13e6130d
+      BOOK_TARGET: a51c7443bc26ef3dc82807e757b101229cf7564c
+      BOOK_TOOLS_REF: ${{ github.sha }}
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 15m
+          envs: BOOK_BASELINE,BOOK_TARGET,BOOK_TOOLS_REF
+          script: |
+            set -euo pipefail
+            app=/opt/aesthetic-book/app
+            git -C "$app" fetch --no-tags origin "$BOOK_TOOLS_REF" "$BOOK_TARGET"
+            tools="$(mktemp -d)"
+            trap 'rm -rf -- "$tools"' EXIT
+            for name in book_phase_a_release.sh aggregate_release.sh aggregate_scope.txt check_aggregate_schema.py backup_marketing_db.py aggregate_smoke.py; do
+              git -C "$app" show "$BOOK_TOOLS_REF:ops/marketing-release/$name" > "$tools/$name"
+            done
+            bash "$tools/aggregate_release.sh" "$BOOK_BASELINE" "$BOOK_TARGET"
+            echo 'AGGREGATE_CLICK_DASHBOARD_DEPLOYED'

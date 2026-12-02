@@ -1,0 +1,8 @@
+.github/workflows/marketing-aggregate-qa.yml
+booking/management/commands/import_marketing_snapshot.py
+booking/marketing_views.py
+booking/migrations/0041_marketing_aggregate_clicks.py
+booking/models.py
+booking/test_marketing_analytics.py
+booking/urls.py
+templates/booking/marketing_dashboard.html
