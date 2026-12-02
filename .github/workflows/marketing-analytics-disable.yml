@@ -1,0 +1,50 @@
+name: Disable campaign behavior collection
+on:
+  push:
+    branches: [ops/marketing-analytics-release-20261202]
+    paths: ['.github/workflows/marketing-analytics-disable.yml']
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+jobs:
+  disable:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 3m
+          script: |
+            set -euo pipefail
+            env=/etc/aesthetic-book.env
+            umask 077
+            backup="$(mktemp /opt/aesthetic-book/remediation-rollbacks/marketing-disabled-env.XXXXXXXX)"
+            cp -p "$env" "$backup"
+            chmod 600 "$backup"
+            python3 - "$env" <<'PY'
+            import re,sys
+            p=sys.argv[1]
+            with open(p) as f: content=f.read()
+            content=re.sub(r'(?m)^\s*(?:export\s+)?MARKETING_ANALYTICS_ENABLED\s*=.*\n?', '', content)
+            with open(p,'w') as f: f.write(content.rstrip('\n')+'\nMARKETING_ANALYTICS_ENABLED=0\n')
+            PY
+            systemctl restart aesthetic-book
+            for i in {1..15}; do
+              if systemctl is-active --quiet aesthetic-book && curl -fsS --max-time 5 https://book.a-esthetic.de/api/health/ >/dev/null; then break; fi
+              sleep 2
+            done
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+            runuser -u aestheticbook -- bash -c 'set -ae; source /etc/aesthetic-book.env; cd /opt/aesthetic-book/app; exec /opt/aesthetic-book/venv/bin/python manage.py shell --no-imports' <<'PY'
+            from django.conf import settings
+            from django.test import Client
+            assert not settings.MARKETING_ANALYTICS_ENABLED
+            c=Client(HTTP_HOST='localhost')
+            r=c.post('/api/marketing/event/',{'event':'consent','consent':True,'campaign':'ae_dec26_c01','creative':'a01','source':'meta'},content_type='application/json',HTTP_ORIGIN='https://a-esthetic.de',secure=True)
+            assert r.status_code==503
+            print('BEHAVIOR_COLLECTION_DISABLED_BOOK_HEALTH_OK')
+            PY
