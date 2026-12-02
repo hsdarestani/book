@@ -1,3 +1,4 @@
+# Read-only aggregate verification
 name: Read aggregate booking redirect totals
 on:
   push:
