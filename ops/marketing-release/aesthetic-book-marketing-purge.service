@@ -1,0 +1,10 @@
+[Unit]
+Description=A+ Esthetic Book marketing analytics retention purge
+[Service]
+Type=oneshot
+User=aestheticbook
+WorkingDirectory=/opt/aesthetic-book/app
+EnvironmentFile=/etc/aesthetic-book.env
+ExecStart=/opt/aesthetic-book/venv/bin/python manage.py purge_marketing_visits
+NoNewPrivileges=true
+PrivateTmp=true
