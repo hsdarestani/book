@@ -7,6 +7,7 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 
+from django.conf import settings
 from django.contrib.admin.views.decorators import staff_member_required
 from django.core.cache import cache
 from django.db import transaction
@@ -66,6 +67,8 @@ def collect(request):
     except (ValueError, UnicodeError):
         return _reply({'ok': False}, 400, origin)
     action = data.get('event')
+    if action != 'revoke' and not getattr(settings, 'MARKETING_ANALYTICS_ENABLED', False):
+        return _reply({'ok': False}, 503, origin)
     if action == 'consent':
         if origin not in LANDINGS or data.get('consent') is not True:
             return _reply({'ok': False}, 403, origin)
@@ -103,6 +106,8 @@ def collect(request):
         if visit.created_at < timezone.now() - SESSION_AGE:
             return _reply({'ok': False}, 410, origin)
         if origin in LANDINGS:
+            if action == 'validate':
+                return _reply({'ok': True}, origin=origin)
             if action == 'scroll':
                 value = data.get('value')
                 if type(value) is not int or value not in (25, 50, 75, 100):
@@ -133,7 +138,7 @@ def collect(request):
 def attribute_booking(token_value, appointment_id):
     """Called after the actual web appointment transaction commits. Fail open for booking."""
     token = _token(token_value)
-    if token is None:
+    if token is None or not getattr(settings, 'MARKETING_ANALYTICS_ENABLED', False):
         return
     try:
         MarketingVisit.objects.filter(token=token, created_at__gte=timezone.now() - SESSION_AGE,
@@ -162,6 +167,9 @@ def _stats(qs):
         scroll50=Count('id', filter=Q(scroll__gte=50)),
         scroll75=Count('id', filter=Q(scroll__gte=75)),
         scroll100=Count('id', filter=Q(scroll__gte=100)),
+        step2=Count('id', filter=Q(booking_step__gte=2)),
+        step3=Count('id', filter=Q(booking_step__gte=3)),
+        step4=Count('id', filter=Q(booking_step__gte=4)),
         engaged=Avg('engaged_seconds'),
     )
 
@@ -248,4 +256,5 @@ def dashboard(request):
         'days': days, 'campaign': campaign, 'source': source, 'device': device,
         'error': error, 'imported': request.GET.get('imported') == '1', 'view_only': False,
         'section_title': 'Marketing & Analytics',
+        'collection_enabled': getattr(settings, 'MARKETING_ANALYTICS_ENABLED', False),
     })

@@ -144,3 +144,5 @@ if os.getenv('EMAIL_HOST'):
         raise ValueError('EMAIL_USE_SSL und EMAIL_USE_TLS dürfen nicht gleichzeitig aktiviert sein.')
 else:
     EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+# Enable only after privacy approval, retention scheduling and integration QA.
+MARKETING_ANALYTICS_ENABLED = os.getenv('MARKETING_ANALYTICS_ENABLED', '0') == '1'

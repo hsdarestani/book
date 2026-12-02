@@ -1,9 +1,10 @@
 import uuid
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from .models import MarketingVisit
 
+@override_settings(MARKETING_ANALYTICS_ENABLED=True)
 class MarketingAnalyticsTests(TestCase):
     def post(self, payload, origin='https://a-esthetic.de'):
         return self.client.post(reverse('booking:marketing_collect'), payload, content_type='application/json', HTTP_ORIGIN=origin)
