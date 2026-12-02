@@ -1,0 +1,45 @@
+name: Read aggregate booking redirect totals
+on:
+  push:
+    branches: [ops/marketing-counter-read-20261202]
+    paths: ['.github/workflows/marketing-counter-read.yml']
+permissions:
+  contents: read
+jobs:
+  read:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 2m
+          script: |
+            set -euo pipefail
+            umask 077
+            tmp="$(mktemp -d)"
+            trap 'rm -rf -- "$tmp"' EXIT
+            cat > "$tmp/pub.pem" <<'PEM'
+            -----BEGIN PUBLIC KEY-----
+            MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAn2ZwIMIU23baeGYIbkNq
+            uhwhV5jNUER9r7eTdk6Aco8a7UX9uAC1LqWDDAB6MoBpgXBHZLTd6EndS0/0SZtF
+            pei66yXsFqruXAem9oiCf8VQn1sXu1PKk/3iyw46y20ZkFWZ6KqKHOTVrLBiyawW
+            qQzxVqMEEUDO3owZ1LMJX/w6t35aKjeJBHoBXB1/c+S26J6D8essLyxkADhp1LYS
+            YCDvw6Z6NT6ZcpF5PMNtAwlnoOxaEi7ywP0qm2mjkgtFBvtDDBWUlsyfhUeltFAv
+            he+ccPAoHTUHkfzb7RCs3siyXrRcfR/69h933/thvF1GJXRGPZVAHWOO4xnJDFrm
+            AQIDAQAB
+            -----END PUBLIC KEY-----
+            PEM
+            runuser -u aestheticbook -- bash -c 'set -ae; source /etc/aesthetic-book.env; cd /opt/aesthetic-book/app; exec /opt/aesthetic-book/venv/bin/python manage.py shell --no-imports' > "$tmp/counts" <<'PY'
+            import json
+            from django.utils import timezone
+            from booking.models import MarketingBookingClickDaily
+            day=timezone.localdate()
+            rows=dict(MarketingBookingClickDaily.objects.filter(day=day,campaign__in=['ae_dec26_c01','ae_dec26_c02']).values_list('campaign','count'))
+            print(json.dumps({'day':str(day),'c01':rows.get('ae_dec26_c01',0),'c02':rows.get('ae_dec26_c02',0)}))
+            PY
+            printf 'ENCRYPTED_COUNTER='
+            openssl pkeyutl -encrypt -pubin -inkey "$tmp/pub.pem" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256 -in "$tmp/counts" | base64 -w0
+            echo
