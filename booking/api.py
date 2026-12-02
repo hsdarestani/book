@@ -7,6 +7,7 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django.views.decorators.http import require_GET, require_POST
 
+from .marketing_views import attribute_booking
 from .clinical_time import clinic_localdate, parse_appointment_start
 from .emails import send_booking_emails
 from .customer_identity import resolve_patient_identity
@@ -229,6 +230,8 @@ def appointments(request):
             )
         except ValueError:
             return _error('time_not_available', 'Dieser Termin ist inzwischen nicht mehr verfügbar.', 409)
+        if created and data.get('analytics_token'):
+            transaction.on_commit(lambda token=data.get('analytics_token'), pk=appointment.pk: attribute_booking(token, pk))
         if created and not appointment.simplybook_sync_state:
             transaction.on_commit(lambda appointment=appointment: send_booking_emails(appointment))
             transaction.on_commit(lambda appointment=appointment: notify_booking_created(appointment))

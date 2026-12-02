@@ -28,6 +28,7 @@
         <span class="clinic-header-menu-title">Verwaltung</span>
         <a data-clinic-page="forms" href="/verwaltung/app/forms/">Aufnahmebögen</a>
         <a data-clinic-page="referrals" href="/verwaltung/app/referrals/">Empfehlungen</a>
+        {% if request.user.is_superuser or request.session.aplus_app_admin %}<a data-clinic-page="marketing" href="/verwaltung/marketing/">Marketing &amp; Analytics</a>{% endif %}
         <a data-clinic-page="more" href="/verwaltung/mehr/">Kampagnen & Vorlagen</a>
         <a data-clinic-page="hero" href="/verwaltung/app/hero/">Startseitenbilder</a>
         <a data-clinic-page="settings" href="/verwaltung/einstellungen/">Einstellungen</a>
