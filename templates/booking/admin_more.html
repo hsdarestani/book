@@ -27,6 +27,7 @@ font-size:13px;font-weight:750;white-space:normal}
 {% if error %}<div class="admin-notice is-error">{{ error }}</div>{% endif %}
 {% if saved %}<div class="admin-notice">Änderung gespeichert.</div>{% endif %}
 
+{% if not view_only %}{% if request.user.is_superuser or request.session.aplus_app_admin %}<section class="ferrari-setting-links"><a href="/verwaltung/marketing/"><span>Marketing &amp; Analytics</span><b>Werbung, Besucher und Buchungsfunnel</b><i>›</i></a></section>{% endif %}{% endif %}
 <section class="ferrari-setting-links">
   <a href="/verwaltung/einstellungen/"><span>Einstellungen</span><b>Praxis & Buchung</b><i>›</i></a>
   <a href="/verwaltung/behandlungen/"><span>Behandlungen</span><b>Services verwalten</b><i>›</i></a>
