@@ -1,3 +1,4 @@
+# Read-only preflight; no deployment or secret output.
 name: Marketing Analytics production read-only preflight
 on:
   push:
