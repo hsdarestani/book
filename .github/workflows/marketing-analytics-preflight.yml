@@ -32,3 +32,20 @@ jobs:
             runuser -u aestheticbook -- bash -c 'set -ae; source "$1"; cd "$2"; /opt/aesthetic-book/venv/bin/python manage.py showmigrations booking' bash "$env" "$app" | tail -10
             if systemctl is-active --quiet aesthetic-book-marketing-purge.timer; then echo PURGE_TIMER_ACTIVE=yes; else echo PURGE_TIMER_ACTIVE=no; fi
             df -Pm "$app" | awk 'NR==2 {print "FREE_DISK_MB=" $4}'
+            snap="$(find /opt/aesthetic-book/remediation-rollbacks -maxdepth 1 -type d -name 'marketing-web.*' -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)"
+            if [[ -n "$snap" && -f "$snap/prepare.log" ]]; then
+              echo PREPARE_DIAGNOSTIC
+              python3 - "$snap/prepare.log" <<'PY'
+            import re,sys
+            lines=open(sys.argv[1]).read().splitlines()
+            for line in lines:
+                if 'pg_dump:' in line: print('PG_DUMP_ERROR:',line.split('error:')[0][:80])
+                elif 'pg_restore:' in line: print('PG_RESTORE_ERROR')
+                elif re.match(r'^\s*Applying booking\.0040',line): print(line)
+                elif 'System check identified' in line: print(line)
+                elif re.search(r'^\s*File ".*", line \d+',line): print(line.split(' in ')[0])
+                elif re.match(r'^(AssertionError|ValueError|PermissionError|OperationalError|RuntimeError|ModuleNotFoundError|ImportError|AttributeError|CommandError|django\.[A-Za-z.]+Error)',line): print(line.split(':')[0])
+            PY
+              if [[ -s "$snap/booking-db.dump" ]]; then echo DATABASE_BACKUP_PRESENT=yes; else echo DATABASE_BACKUP_PRESENT=no; fi
+              if [[ -s "$snap/booking-db.catalog" ]]; then echo DATABASE_BACKUP_CATALOG_PRESENT=yes; else echo DATABASE_BACKUP_CATALOG_PRESENT=no; fi
+            fi
