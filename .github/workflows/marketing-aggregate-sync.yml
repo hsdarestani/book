@@ -1,5 +1,6 @@
 name: Import encrypted marketing aggregates
 on:
+  workflow_dispatch:
   push:
     branches: [ops/marketing-aggregate-sync]
     paths: ['ops/marketing-sync/snapshot.enc.json']
@@ -10,6 +11,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   import:
+    if: github.ref == 'refs/heads/ops/marketing-aggregate-sync'
     runs-on: ubuntu-24.04
     env:
       SYNC_REF: ${{ github.sha }}
@@ -36,6 +38,7 @@ jobs:
             curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
             echo MARKETING_SNAPSHOT_IMPORT_OK
   verify-landing:
+    if: github.ref == 'refs/heads/ops/marketing-aggregate-sync'
     runs-on: ubuntu-24.04
     steps:
       - name: Confirm live buttons and redirect without generating clicks
