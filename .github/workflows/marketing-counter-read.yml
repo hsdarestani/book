@@ -24,20 +24,21 @@ jobs:
             trap 'rm -rf -- "$tmp"' EXIT
             cat > "$tmp/pub.pem" <<'PEM'
             -----BEGIN PUBLIC KEY-----
-            MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAn2ZwIMIU23baeGYIbkNq
-            uhwhV5jNUER9r7eTdk6Aco8a7UX9uAC1LqWDDAB6MoBpgXBHZLTd6EndS0/0SZtF
-            pei66yXsFqruXAem9oiCf8VQn1sXu1PKk/3iyw46y20ZkFWZ6KqKHOTVrLBiyawW
-            qQzxVqMEEUDO3owZ1LMJX/w6t35aKjeJBHoBXB1/c+S26J6D8essLyxkADhp1LYS
-            YCDvw6Z6NT6ZcpF5PMNtAwlnoOxaEi7ywP0qm2mjkgtFBvtDDBWUlsyfhUeltFAv
-            he+ccPAoHTUHkfzb7RCs3siyXrRcfR/69h933/thvF1GJXRGPZVAHWOO4xnJDFrm
-            AQIDAQAB
+            MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA2v0Ym7slf1f51MNXD4xn
+            aXQFnwXfFzWb0lKKv2POvNjjaCYiebNriUIcubblU4/80MUnVs1uN+jaWJYkV+g1
+            fCSFjmM++68sXDZwf6KN8B4V0C5yySU3vRr1Tnabsve7TCv4EiKA26tujNvKc/sV
+            6nulRLOgIAwXeuO2MBM45vdDM1RN3Sz+9eM/Ejz4uEFsoVHmlTqtgj8dbo5XrBle
+            WyYMWJlSiF1hNpKD2rvQWXpLoO7i0LY0Cwo94sPk+YG6rnegtAz2UljSiWk/y3Ee
+            D00XTwsRnOeLDey8uQKGSALy/iP/hduQRRKiPs0Jezhe/PFO0SG97xmDhj6lah0Y
+            PwIDAQAB
             -----END PUBLIC KEY-----
             PEM
             runuser -u aestheticbook -- bash -c 'set -ae; source /etc/aesthetic-book.env; cd /opt/aesthetic-book/app; exec /opt/aesthetic-book/venv/bin/python manage.py shell --no-imports' > "$tmp/counts" <<'PY'
             import json
             from django.utils import timezone
             from booking.models import MarketingBookingClickDaily
-            day=timezone.localdate()
+            from datetime import date
+            day=date(2026,12,2)
             rows=dict(MarketingBookingClickDaily.objects.filter(day=day,campaign__in=['ae_dec26_c01','ae_dec26_c02']).values_list('campaign','count'))
             print(json.dumps({'day':str(day),'c01':rows.get('ae_dec26_c01',0),'c02':rows.get('ae_dec26_c02',0)}))
             PY
