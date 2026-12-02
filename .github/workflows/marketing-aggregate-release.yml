@@ -33,5 +33,6 @@ jobs:
             for name in book_phase_a_release.sh aggregate_release.sh aggregate_scope.txt check_aggregate_schema.py backup_marketing_db.py aggregate_smoke.py; do
               git -C "$app" show "$BOOK_TOOLS_REF:ops/marketing-release/$name" > "$tools/$name"
             done
+            cp "$tools/aggregate_smoke.py" "$tools/book_phase_a_smoke.py"
             bash "$tools/aggregate_release.sh" "$BOOK_BASELINE" "$BOOK_TARGET"
-            echo 'AGGREGATE_CLICK_DASHBOARD_DEPLOYED'
+            echo 'AGGREGATE_CLICK_DASHBOARD_DEPLOYED' # retry after verified rollback
