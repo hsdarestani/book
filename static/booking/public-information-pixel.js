@@ -16,7 +16,7 @@
   });
   allow.addEventListener("click", () => {
     if (decided) return;
-    if (location.pathname !== "/informationen/" || location.search || location.hash || document.querySelector("form") || window.fbq) {
+    if (location.pathname !== "/" || location.search || location.hash || document.querySelector("form") || window.fbq) {
       finish("Werbemessung nicht verfügbar.");
       return;
     }
@@ -25,7 +25,7 @@
     const referrer = document.referrer;
     if (referrer) {
       const previous = new URL(referrer);
-      if (previous.pathname !== "/" || previous.search || previous.hash) {
+      if (previous.pathname !== "/" || previous.search || previous.hash || previous.hostname === location.hostname) {
         finish("Werbemessung nicht verfügbar.");
         return;
       }
