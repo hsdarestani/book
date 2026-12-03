@@ -63,8 +63,8 @@ curl --silent --fail --max-time 10 -H 'Cache-Control: no-cache' https://book.a-e
 grep -q 'id="booking-meta-consent"' "$snapshot/root.html"
 grep -q 'data-meta-allow' "$snapshot/root.html"
 grep -q 'id="details-form"' "$snapshot/root.html"
-grep -q 'marketing-booking.js' "$snapshot/root.html"
-grep -q 'meta-pageview.js' "$snapshot/root.html"
+grep -Eq 'marketing-booking(\.[0-9a-f]{12})?\.js' "$snapshot/root.html"
+grep -Eq 'meta-pageview(\.[0-9a-f]{12})?\.js' "$snapshot/root.html"
 curl --compressed --silent --fail --max-time 10 \
   "https://book.a-esthetic.de/static/booking/meta-pageview.js?release=$candidate" |
   cmp -s "$app/static/booking/meta-pageview.js" -
