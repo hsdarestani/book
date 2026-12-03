@@ -104,6 +104,7 @@ def smoke():
   assert 'Patient auswählen' in page.locator('[data-goae-feedback]').inner_text()
   # Fresh form makes medical-review blocking independent of the prior missing-patient focus.
   page.reload(wait_until='networkidle')
+  page.locator('#goae-rechnung > details > summary').click()
   page.locator('#goaeDetails>summary').click()
   page.locator('#goaePatient').select_option('1')
   page.locator('#goaeDateGerman').fill('23.11.2026')
