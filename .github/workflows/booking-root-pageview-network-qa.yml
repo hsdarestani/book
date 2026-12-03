@@ -1,0 +1,55 @@
+name: Booking PageView live network diagnosis
+on:
+  push:
+    branches: [ops/marketing-analytics-release-20261202]
+    paths: ['.github/workflows/booking-root-pageview-network-qa.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install playwright==1.56.0
+          python -m playwright install --with-deps chromium
+      - name: Observe live PageView from a clean synthetic browser
+        run: |
+          python - <<'PY'
+          from urllib.parse import urlparse, parse_qs
+          from playwright.sync_api import sync_playwright
+          import json
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              page=browser.new_page(locale='de-DE', viewport={'width':390,'height':844})
+              events=[]
+              def is_pixel(url):
+                  u=urlparse(url)
+                  return u.hostname in ('www.facebook.com','facebook.com') and u.path.rstrip('/')=='/tr'
+              def request(r):
+                  if is_pixel(r.url):
+                      params=parse_qs(urlparse(r.url).query)
+                      events.append({'type':'request','method':r.method,'keys':sorted(params),'pixel_ok':params.get('id')==['478091121873863'],'event_ok':params.get('ev')==['PageView'],'url_ok':params.get('dl')==['https://book.a-esthetic.de/'],'has_cookie':'cookie' in r.all_headers(),'has_referrer':'referer' in r.all_headers()})
+              page.on('request',request)
+              page.on('response',lambda r: events.append({'type':'response','status':r.status,'content_type':r.headers.get('content-type','')}) if is_pixel(r.url) else None)
+              page.on('requestfailed',lambda r: events.append({'type':'failure','reason':r.failure}) if is_pixel(r.url) else None)
+              page.on('console',lambda msg: events.append({'type':'browser_policy_violation'}) if 'Content Security Policy' in msg.text and 'facebook.com' in msg.text else None)
+              response=page.goto('https://book.a-esthetic.de/',wait_until='networkidle')
+              print('ROOT_HTTP_STATUS='+str(response.status))
+              print('CSP_PRESENT='+str('content-security-policy' in response.headers))
+              assert page.locator('#details-form').count()==1
+              page.wait_for_timeout(1000)
+              print('BEFORE_CONSENT='+json.dumps(events))
+              assert not events
+              page.locator('#booking-meta-consent summary').click()
+              page.locator('[data-meta-allow]').click()
+              page.wait_for_timeout(4000)
+              print('AFTER_CONSENT='+json.dumps(events))
+              print('BOOKING_FORM_PRESERVED='+str(page.locator('#details-form').count()==1))
+              browser.close()
+              assert any(e['type']=='request' for e in events), 'No PageView request observed'
+          PY
