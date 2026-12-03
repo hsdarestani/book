@@ -115,6 +115,21 @@
       </section>
     </section>
 
+    {% if meta_pageview_enabled %}
+      <details class="terms-box" id="booking-meta-consent" hidden>
+        <summary>Optionale Werbemessung</summary>
+        <div class="terms-content">
+          <p>Mit deiner Einwilligung sendet A+Esthetic diesen Seitenaufruf einmalig an Meta Platforms Ireland Limited, um die Wirkung der Werbung zu messen. Dabei erhält Meta die Adresse dieser Buchungsstartseite sowie technisch bedingt deine IP-Adresse und Browserinformationen. Deine Auswahl gilt nur für diesen Aufruf. Du kannst unabhängig davon einen Termin buchen.</p>
+          <p><a href="https://a-esthetic.de/datenschutz/" target="_blank" rel="noopener noreferrer">Datenschutzhinweise von A+Esthetic</a> · <a href="https://www.facebook.com/privacy/policy/" target="_blank" rel="noopener noreferrer">Datenschutzrichtlinie von Meta</a></p>
+          <p data-meta-consent-actions>
+            <button type="button" data-meta-decline>Nur notwendige Funktionen</button>
+            <button type="button" data-meta-allow>Einmalige Werbemessung erlauben</button>
+          </p>
+          <p role="status" data-meta-consent-status></p>
+        </div>
+      </details>
+      <script src="{% static 'booking/meta-pageview.js' %}" defer></script>
+    {% endif %}
     <footer><span>A+Esthetic</span><a href="https://a-esthetic.de/impressum/">Impressum</a><a href="https://a-esthetic.de/datenschutz/">Datenschutz</a></footer>
   </main>
   {% include 'booking/_club_invite.html' %}

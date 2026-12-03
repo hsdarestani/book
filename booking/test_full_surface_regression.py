@@ -124,33 +124,38 @@ class FullManagementSurfaceRegressionTests(TestCase):
     @patch('booking.app_management_views._api')
     def test_patient_wallet_green_finish_is_server_rendered_and_reload_safe(self, api):
         api.side_effect = self._fake_aplus_api
-        finish = 'clinic-patient-wallet-finish-v4.css?v=20261029-v5'
-        for path in ('/verwaltung/app/patients/', '/verwaltung/app/wallet/'):
+        stylesheet = 'clinic-patient-wallet-finish-v4.css'
+        for path, version in (
+            ('/verwaltung/app/patients/', '20261029-v5'),
+            ('/verwaltung/app/wallet/', '20261126-points-layout'),
+        ):
             with self.subTest(path=path):
+                finish = f'{stylesheet}?v={version}'
                 for attempt in range(2):  # first render and hard-reload equivalent
                     response = self.client.get(path)
                     self.assertEqual(response.status_code, 200)
                     body = response.content.decode('utf-8')
-                    self.assertEqual(body.count(finish), 1)
+                    self.assertEqual(body.count(stylesheet), 1)
+                    self.assertIn(finish, body)
                     self.assertLess(body.index('clinic-signature-surfaces-v1.css'), body.index(finish))
         for path in ('/verwaltung/app/reviews/', '/verwaltung/app/referrals/'):
             with self.subTest(path=path):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 200)
-                self.assertNotContains(response, finish)
+                self.assertNotContains(response, stylesheet)
 
     def test_green_finish_is_in_templates_even_without_aplus_sso_session(self):
         from django.template.loader import get_template
         # The template source is delivered to every already-authorized viewer,
         # regardless of which valid session mechanism was used.
-        style = 'clinic-patient-wallet-finish-v4.css?v=20261029-v5'
-        for template in ('app_wallet_management.html', 'app_management.html'):
-            with self.subTest(template=template):
-                source = get_template('booking/' + template).template.source
-                self.assertEqual(source.count(style), 1)
+        stylesheet = 'clinic-patient-wallet-finish-v4.css'
         wallet = get_template('booking/app_wallet_management.html').template.source
         patient = get_template('booking/app_management.html').template.source
-        self.assertLess(wallet.index('clinic-signature-surfaces-v1.css'), wallet.index(style))
+        for source, version in ((wallet, '20261126-points-layout'), (patient, '20261029-v5')):
+            with self.subTest(version=version):
+                self.assertEqual(source.count(stylesheet), 1)
+                self.assertIn(f'{stylesheet}?v={version}', source)
+                self.assertLess(source.index('clinic-signature-surfaces-v1.css'), source.index(stylesheet))
         self.assertIn("{% if section == 'patients' %}", patient)
 
     def test_calendar_scroll_owner_is_not_document_body(self):

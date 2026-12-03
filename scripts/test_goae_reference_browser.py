@@ -82,9 +82,11 @@ def smoke():
   assert page.locator('#goaeDetails').get_attribute('open') is None
   page.locator('[data-qty-plus]').click()
   assert '2' in page.locator('[data-qty]').inner_text()
+  # Two syringes at the 260 EUR target are below the minimum GOÄ fee.
+  assert page.locator('[data-material-total]').inner_text() == '–'
+  page.locator('[data-preset="400"]').click()
   assert '152,86' in page.locator('[data-material-total]').inner_text()
   page.locator('[data-qty-minus]').click()
-  page.locator('[data-preset="400"]').click()
   assert '400,00' in page.locator('[data-total]').inner_text()
   page.locator('[data-treatment="botox"]').click()
   assert page.locator('[data-treatment="botox"]').get_attribute('aria-pressed')=='true'
@@ -102,6 +104,7 @@ def smoke():
   assert 'Patient auswählen' in page.locator('[data-goae-feedback]').inner_text()
   # Fresh form makes medical-review blocking independent of the prior missing-patient focus.
   page.reload(wait_until='networkidle')
+  page.locator('#goae-rechnung > details > summary').click()
   page.locator('#goaeDetails>summary').click()
   page.locator('#goaePatient').select_option('1')
   page.locator('#goaeDateGerman').fill('23.11.2026')
