@@ -43,6 +43,8 @@ jobs:
           python manage.py check
           python manage.py migrate --noinput
           python manage.py shell < ../ops/marketing-release/root_pageview_smoke.py
+          DJANGO_DEBUG=0 python manage.py collectstatic --noinput
+          DJANGO_DEBUG=0 python manage.py shell < ../ops/marketing-release/root_pageview_smoke.py
           python manage.py test booking.test_marketing_analytics --noinput
   release:
     needs: verify
