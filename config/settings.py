@@ -146,3 +146,6 @@ else:
     EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
 # Enable only after privacy approval, retention scheduling and integration QA.
 MARKETING_ANALYTICS_ENABLED = os.getenv('MARKETING_ANALYTICS_ENABLED', '0') == '1'
+
+# Optional, consent-gated root PageView; disabled unless explicitly enabled.
+BOOKING_META_PAGEVIEW_ENABLED = os.getenv('BOOKING_META_PAGEVIEW_ENABLED') == '1'
