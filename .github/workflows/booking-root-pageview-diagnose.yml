@@ -1,0 +1,43 @@
+name: Diagnose guarded PageView rollback
+on:
+  push:
+    branches: [ops/marketing-analytics-release-20261202]
+    paths: ['.github/workflows/booking-root-pageview-diagnose.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 2m
+          script: |
+            set -euo pipefail
+            app=/opt/aesthetic-book/app
+            printf 'LIVE_REVISION='
+            git -C "$app" rev-parse HEAD
+            systemctl is-active aesthetic-book
+            python3 - <<'PY'
+            from pathlib import Path
+            import re
+            logs=sorted(Path('/opt/aesthetic-book/remediation-rollbacks').glob('***-pageview.*/smoke.log'), key=lambda p:p.stat().st_mtime, reverse=True)
+            if not logs:
+                logs=sorted(Path('/opt/aesthetic-book/remediation-rollbacks').glob('*pageview.*/smoke.log'), key=lambda p:p.stat().st_mtime, reverse=True)
+            if not logs:
+                raise SystemExit('NO_SMOKE_LOG')
+            for line in logs[0].read_text(errors='replace').splitlines():
+                if 'File "<string>"' in line or 'File "<stdin>"' in line:
+                    match=re.search(r'line (\d+)',line)
+                    if match: print('SMOKE_FAIL_LINE='+match.group(1))
+                if re.match(r'^\w[\w.]*?(?:Error|Exception)(?::|$)',line):
+                    print('SMOKE_EXCEPTION_TYPE='+line.split(':',1)[0])
+            PY
