@@ -13,8 +13,8 @@ urlpatterns = [
     path('api/mobile/staff/patient/<int:ident>/', mobile_staff_api.workspace, {'action': 'patient'}),
     path('api/mobile/staff/patient/<int:ident>/records/<uuid:record_id>/', mobile_staff_api.workspace, {'action': 'record'}),
     path('api/mobile/staff/patient/<int:ident>/visits/<uuid:record_id>/', mobile_staff_api.workspace, {'action': 'visit'}),
-    path('', views.booking_page, name='home'),
-    path('informationen/', public_marketing.public_information, name='public_information'),
+    path('', public_marketing.public_entry, name='home'),
+    path('termin-buchen/', views.booking_page, name='booking_wizard'),
     path('termin/<uuid:appointment_id>/kalender.ics', calendar.appointment_calendar, name='appointment_calendar'),
     path('termin/<uuid:appointment_id>/stornieren/', email_cancellation.cancel_from_email, name='email_booking_cancel'),
     # Preserve the long-standing root/calendar contract for existing deep links and tests.
