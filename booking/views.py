@@ -32,7 +32,12 @@ CALENDAR_END_HOUR = 20
 
 
 def booking_page(request):
-    return render(request, 'booking/index.html')
+    meta_pageview_enabled = (
+        settings.BOOKING_META_PAGEVIEW_ENABLED
+        and request.is_secure()
+        and request.get_host() == 'book.a-esthetic.de'
+    )
+    return render(request, 'booking/index.html', {'meta_pageview_enabled': meta_pageview_enabled})
 
 
 @require_http_methods(['GET', 'POST'])
