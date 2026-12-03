@@ -41,7 +41,6 @@
       mode: 'no-cors',
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
-      redirect: 'error',
       cache: 'no-store',
     }).catch(() => {});
   });
