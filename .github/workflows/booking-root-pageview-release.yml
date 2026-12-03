@@ -1,0 +1,69 @@
+name: Guarded booking root PageView release
+on:
+  push:
+    branches: [ops/marketing-analytics-release-20261202]
+    paths: ['.github/workflows/booking-root-pageview-release.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+env:
+  BOOK_BASELINE: a51c7443bc26ef3dc82807e757b101229cf7564c
+  BOOK_TARGET: 2dcb201b9b84a329f4dcadce99a4cbea4de0128c
+  BOOK_TOOLS_REF: ${{ github.sha }}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    env:
+      DJANGO_DEBUG: '1'
+      DJANGO_ALLOWED_HOSTS: 'localhost,127.0.0.1,testserver,book.a-esthetic.de'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BOOK_TARGET }}
+          path: candidate
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: candidate/requirements.txt
+      - run: pip install -r candidate/requirements.txt
+      - name: Validate exact release scope and synthetic database
+        working-directory: candidate
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$BOOK_BASELINE" "$BOOK_TARGET"
+          git diff --name-only "$BOOK_BASELINE" "$BOOK_TARGET" | cmp -s <(printf '%s\n' booking/views.py config/settings.py static/booking/meta-pageview.js templates/booking/index.html) -
+          bash -n ../ops/marketing-release/root_pageview_release.sh
+          node --check static/booking/meta-pageview.js
+          python manage.py check
+          python manage.py migrate --noinput
+          python manage.py shell < ../ops/marketing-release/root_pageview_smoke.py
+          python manage.py test booking.test_marketing_analytics --noinput
+  release:
+    needs: verify
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 15m
+          envs: BOOK_BASELINE,BOOK_TARGET,BOOK_TOOLS_REF
+          script: |
+            set -euo pipefail
+            app=/opt/aesthetic-book/app
+            git -C "$app" fetch --no-tags origin "$BOOK_TOOLS_REF" "$BOOK_TARGET"
+            tools="$(mktemp -d)"
+            trap 'rm -rf -- "$tools"' EXIT
+            for name in book_phase_a_release.sh root_pageview_release.sh root_pageview_smoke.py; do
+              git -C "$app" show "$BOOK_TOOLS_REF:ops/marketing-release/$name" > "$tools/$name"
+            done
+            cp "$tools/root_pageview_smoke.py" "$tools/book_phase_a_smoke.py"
+            bash "$tools/root_pageview_release.sh" "$BOOK_BASELINE" "$BOOK_TARGET"
