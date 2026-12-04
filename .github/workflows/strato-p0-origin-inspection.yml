@@ -6,9 +6,22 @@ on:
 permissions: {}
 jobs:
   inspect:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      - name: Check public paths and TCP reachability from the hosted runner
+        env:
+          BOOK_SSH_HOST: ${{ secrets.SERVER_HOST }}
+          BOOK_SSH_PORT: ${{ secrets.SERVER_PORT }}
+        run: |
+          set +e
+          if [[ "$BOOK_SSH_HOST" == 217.154.224.53 ]]; then echo 'Booking SSH target matches the public origin'; fi
+          (timeout 8 bash -c 'exec 3<>/dev/tcp/$1/$2; read -r line <&3; [[ $line == SSH-* ]]' _ "$BOOK_SSH_HOST" "${BOOK_SSH_PORT:-22}" 2>/dev/null; echo "Booking SSH banner probe exit=$?") &
+          (timeout 8 bash -c 'exec 3<>/dev/tcp/217.154.224.53/443' 2>/dev/null; echo "Origin 443 TCP probe exit=$?") &
+          for url in https://app.a-esthetic.de/ https://book.a-esthetic.de/ https://book.a-esthetic.de/verwaltung/ https://esthetic.smarbiz.sbs/api/mobile/status/ https://office.a-esthetic.de/ https://bedifferent.smarbiz.sbs/login https://bedifferent.smarbiz.sbs/api/ready https://publisher.smarbiz.sbs/healthz/; do
+            (curl -sS -o /dev/null --connect-timeout 8 --max-time 24 -w "$url http=%{http_code} remote=%{remote_ip} total=%{time_total}\n" "$url" || true) &
+          done
+          wait
       - name: Inspect origin over the existing Booking SSH connection
         uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
         with:
