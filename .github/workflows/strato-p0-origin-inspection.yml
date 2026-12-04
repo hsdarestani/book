@@ -1,0 +1,46 @@
+name: STRATO P0 read-only origin inspection
+on:
+  push:
+    branches: [ops/strato-p0-20261204]
+    paths: ['.github/workflows/strato-p0-origin-inspection.yml']
+permissions: {}
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect origin over the existing Booking SSH connection
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          fingerprint: ${{ secrets.SERVER_SSH_FINGERPRINT }}
+          timeout: 15s
+          command_timeout: 2m
+          script: |
+            echo '=== Origin reached ==='
+            date -u; hostname; uptime; free -m; swapon --show; vmstat 1 4
+            ip -br -4 addr show scope global
+            df -hP -x tmpfs -x devtmpfs; df -iP -x tmpfs -x devtmpfs
+            echo '=== Services and listeners ==='
+            systemctl --no-pager --failed
+            systemctl list-units --all --type=service --no-pager --plain | awk '/nginx|caddy|gunicorn|postgres|redis|aesthetic|different|docker|cloudflared|f2b|ssh/ {print $1,$2,$3,$4}'
+            nginx -t 2>&1 || true
+            nginx -T 2>/dev/null | awk '$1 == "server_name" { print }'
+            ss -ltn | head -n 55
+            docker ps -a --format '{{.Names}} {{.Status}}' 2>/dev/null | head -n 60
+            pg_isready 2>/dev/null || true
+            redis-cli ping 2>/dev/null || true
+            echo '=== Kernel and proxy signals ==='
+            journalctl -k --since '8 hours ago' --no-pager --output short-iso --grep='Out of memory|oom-kill|Killed process|I/O error|blocked for more than|EXT4-fs error|segfault' | tail -n 35
+            journalctl -u nginx --since '8 hours ago' --no-pager --output short-iso | tail -n 15
+            ps -eo pid,comm,pcpu,pmem,rss --sort=-rss | head -n 16
+            echo '=== Local vhosts ==='
+            for pair in app.a-esthetic.de/ book.a-esthetic.de/ book.a-esthetic.de/api/health/ esthetic.smarbiz.sbs/api/mobile/status/ bedifferent.smarbiz.sbs/api/ready; do
+              host=${pair%%/*}
+              curl -sS -o /dev/null --max-time 5 --resolve "$host:443:127.0.0.1" -w "$pair code=%{http_code} total=%{time_total}\n" "https://$pair" || true
+            done
+            curl -sS -o /dev/null --max-time 5 -w 'BE DIFFERENT direct status=%{http_code}\n' http://127.0.0.1:3100/api/ready || true
+            git -C /opt/aesthetic-book/app rev-parse --short HEAD || true
