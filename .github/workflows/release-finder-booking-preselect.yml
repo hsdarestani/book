@@ -31,16 +31,20 @@ jobs:
             set -euo pipefail
             cd /opt/aesthetic-book/app
             exec 9>/opt/aesthetic-book/remediation-rollbacks/release.lock
-            flock -n 9
+            flock -n 9 || { echo "RELEASE_LOCK_BUSY"; exit 1; }
             base=2dcb201b9b84a329f4dcadce99a4cbea4de0128c
-            test "$(git rev-parse HEAD)" = "$base"
-            test -z "$(git status --porcelain --untracked-files=no)"
-            git fetch -q --no-tags origin "$BOOK_TARGET"
+            echo "CURRENT_REVISION=$(git rev-parse HEAD)"
+            test "$(git rev-parse HEAD)" = "$base" || { echo "BASE_MISMATCH"; exit 1; }
+            git status --porcelain --untracked-files=no
+            test -z "$(git status --porcelain --untracked-files=no)" || { echo "TRACKED_WORKTREE_DIRTY"; exit 1; }
+            echo "FETCHING_TARGET"
+            git fetch --no-tags origin "$BOOK_TARGET"
             git merge-base --is-ancestor "$base" "$BOOK_TARGET"
             scope="$(printf '%s\n' .github/workflows/release-finder-booking-preselect.yml static/booking/app.js templates/booking/index.html | sort)"
-            test "$(git diff --name-only "$base" "$BOOK_TARGET" | sort)" = "$scope"
-            systemctl is-active --quiet aesthetic-book
-            systemctl is-active --quiet aesthetic-simplybook-sync.timer
+            git diff --name-only "$base" "$BOOK_TARGET"
+            test "$(git diff --name-only "$base" "$BOOK_TARGET" | sort)" = "$scope" || { echo "SCOPE_MISMATCH"; exit 1; }
+            systemctl is-active aesthetic-book
+            systemctl is-active aesthetic-simplybook-sync.timer
             manage() { runuser -u aestheticbook -- bash -c 'set -ae; source /etc/aesthetic-book.env; exec /opt/aesthetic-book/venv/bin/python manage.py "$@"' _ "$@"; }
             switched=0
             finish() {
