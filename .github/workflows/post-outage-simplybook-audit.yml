@@ -1,0 +1,72 @@
+name: Post outage SimplyBook read-only reconciliation
+on:
+  push:
+    branches: [ops/post-outage-simplybook-audit-20261207]
+    paths: ['.github/workflows/post-outage-simplybook-audit.yml']
+permissions: {}
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Check production timer and compare booking identities without writes
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          fingerprint: ${{ secrets.SERVER_SSH_FINGERPRINT }}
+          timeout: 15s
+          command_timeout: 6m
+          script: |
+            set -eu
+            echo "Production revision:"
+            git -C /opt/aesthetic-book/app rev-parse --short HEAD
+            systemctl is-enabled aesthetic-simplybook-sync.timer || true
+            systemctl is-active aesthetic-simplybook-sync.timer || true
+            systemctl show aesthetic-simplybook-sync.service -p Result -p ExecMainStatus -p ActiveState -p ExecMainExitTimestamp
+            systemctl list-timers aesthetic-simplybook-sync.timer --no-pager
+            cd /opt/aesthetic-book/app
+            set -a
+            . /etc/aesthetic-book.env
+            . /etc/aesthetic-simplybook-credentials.env
+            set +a
+            runuser -u aestheticbook --preserve-environment -- /opt/aesthetic-book/venv/bin/python manage.py shell <<'PY'
+            import os
+            from collections import Counter
+            from django.db import transaction, connection
+            from booking.models import Appointment, ExternalSyncState
+            from booking.management.commands.simplybook_probe import rpc, LOGIN_URL, ADMIN_URL
+            company=os.environ['SIMPLYBOOK_COMPANY_LOGIN']
+            user=os.environ['SIMPLYBOOK_USER_LOGIN']
+            credential=os.environ.get('SIMPLYBOOK_API_USER_KEY') or os.environ.get('SIMPLYBOOK_USER_PASSWORD')
+            try:
+                token=rpc(LOGIN_URL,'getUserToken',[company,user,credential])
+                if not token: raise RuntimeError('Empty token')
+                rows=rpc(ADMIN_URL,'getBookings',[{'date_from':'2000-01-01','date_to':'2035-12-31','booking_type':'all','order':'date_start_asc'}],headers={'X-Company-Login':company,'X-User-Token':token})
+            except Exception:
+                raise RuntimeError('Read-only source API request failed; details suppressed') from None
+            if not isinstance(rows,list): raise RuntimeError('Unexpected source response')
+            source={str(r['id']).strip():r for r in rows if isinstance(r,dict) and r.get('id')}
+            with transaction.atomic():
+                with connection.cursor() as c:
+                    c.execute('SET TRANSACTION READ ONLY')
+                local=Counter()
+                for key,remote in Appointment.objects.values_list('idempotency_key','simplybook_booking_id'):
+                    identity=str(remote).strip() if remote else (key.removeprefix('simplybook-') if key and key.startswith('simplybook-') else '')
+                    if identity: local[identity]+=1
+                state=ExternalSyncState.objects.filter(source='simplybook').first()
+                print('LAST_SUCCESS_UTC='+str(state.last_success_at if state else None))
+                print('BASELINE_PRESENT='+str(bool(state and state.baseline_completed_at)))
+                print('LOCAL_APPOINTMENTS='+str(Appointment.objects.count()))
+            missing=set(source)-set(local)
+            during={k for k,r in source.items() if '2026-12-04' <= str(r.get('record_date',''))[:10] <= '2026-12-07'}
+            print('SOURCE_IDS='+str(len(source)))
+            print('LOCAL_LINKED_IDS='+str(len(local)))
+            print('SOURCE_IDS_MISSING_LOCALLY='+str(len(missing)))
+            print('SOURCE_CONFIRMED_MISSING_LOCALLY='+str(sum(str(source[k].get('is_confirm')).lower() in ('1','true','yes') for k in missing)))
+            print('OUTAGE_CREATED_SOURCE_IDS='+str(len(during)))
+            print('OUTAGE_CREATED_MISSING_LOCALLY='+str(len(during & missing)))
+            print('LOCAL_DUPLICATE_SOURCE_IDS='+str(sum(n>1 for n in local.values())))
+            PY
