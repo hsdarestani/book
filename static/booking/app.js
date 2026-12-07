@@ -102,6 +102,8 @@
     return data;
   }
 
+  // Consume the Finder selection once, using only the public bookable catalog.
+  let requestedService = new URLSearchParams(window.location.search).get('service');
   async function loadServices() {
     const root = $('#services');
     root.innerHTML = '<div class="slot-empty">Behandlungen werden geladen …</div>';
@@ -126,6 +128,14 @@
         loadStaff();
         go(2);
       }));
+      if (requestedService !== null) {
+        const slug = requestedService;
+        requestedService = null;
+        const match = data.services.find(service => service.slug === slug);
+        const button = match && [...root.querySelectorAll('[data-service]')].find(item => item.dataset.slug === match.slug);
+        if (button) button.click();
+        else showError('Die gewählte Behandlung ist derzeit nicht online buchbar. Bitte wähle eine verfügbare Behandlung oder kontaktiere die Praxis.');
+      }
     } catch (e) {
       root.innerHTML = '';
       showError(e.message);
