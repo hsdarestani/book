@@ -1,0 +1,112 @@
+name: Guarded Finder booking preselection release
+on:
+  push:
+    branches: [release/finder-booking-preselect-20261207]
+    paths: ['.github/workflows/release-finder-booking-preselect.yml']
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --check static/booking/app.js
+      - name: Guarded exact-scope release with rollback
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
+        env:
+          BOOK_TARGET: ${{ github.sha }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          fingerprint: ${{ secrets.SERVER_SSH_FINGERPRINT }}
+          envs: BOOK_TARGET
+          command_timeout: 7m
+          script: |
+            set -euo pipefail
+            cd /opt/aesthetic-book/app
+            exec 9>/opt/aesthetic-book/remediation-rollbacks/release.lock
+            flock -n 9
+            base=2dcb201b9b84a329f4dcadce99a4cbea4de0128c
+            test "$(git rev-parse HEAD)" = "$base"
+            test -z "$(git status --porcelain --untracked-files=no)"
+            git fetch -q --no-tags origin "$BOOK_TARGET"
+            git merge-base --is-ancestor "$base" "$BOOK_TARGET"
+            scope="$(printf '%s\n' .github/workflows/release-finder-booking-preselect.yml static/booking/app.js templates/booking/index.html | sort)"
+            test "$(git diff --name-only "$base" "$BOOK_TARGET" | sort)" = "$scope"
+            systemctl is-active --quiet aesthetic-book
+            systemctl is-active --quiet aesthetic-simplybook-sync.timer
+            manage() { runuser -u aestheticbook -- bash -c 'set -ae; source /etc/aesthetic-book.env; exec /opt/aesthetic-book/venv/bin/python manage.py "$@"' _ "$@"; }
+            switched=0
+            finish() {
+              result=$?
+              trap - EXIT
+              if (( result != 0 && switched )); then
+                git switch -q --no-overwrite-ignore --detach "$base" && manage collectstatic --noinput --verbosity 0 && systemctl restart aesthetic-book || result=2
+                echo "FINDER_ROLLBACK=$result"
+              fi
+              exit "$result"
+            }
+            trap finish EXIT
+            git switch -q --no-overwrite-ignore --detach "$BOOK_TARGET"
+            switched=1
+            manage check
+            manage collectstatic --noinput --verbosity 0
+            systemctl restart aesthetic-book
+            for attempt in {1..12}; do
+              if systemctl is-active --quiet aesthetic-book && curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ -o /dev/null; then break; fi
+              sleep 2
+            done
+            systemctl is-active --quiet aesthetic-book
+            systemctl is-active --quiet aesthetic-simplybook-sync.timer
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ -o /dev/null
+            python3 - <<'PY'
+            import urllib.request, json, re
+            from urllib.parse import urljoin
+            base='https://book.a-esthetic.de/'
+            html=urllib.request.urlopen(base,timeout=15).read().decode()
+            m=re.search(r'<script[^>]+src="([^"]*booking/app[^"]*20261207-finder[^"]*)"',html)
+            assert m, 'New script not in live template'
+            js=urllib.request.urlopen(urljoin(base,m.group(1)),timeout=15).read().decode()
+            assert 'requestedService' in js and 'button.click()' in js, 'New script not served'
+            d=json.load(urllib.request.urlopen(base+'api/services/',timeout=15))
+            assert d['ok'] and d['services']
+            print('LIVE_SERVICE_CATALOG='+json.dumps([{'slug':s['slug'],'name':s['name'],'id':s['id']} for s in d['services']],ensure_ascii=False))
+            PY
+            echo "FINDER_PRESELECT_RELEASED=$BOOK_TARGET"
+      - name: Browser smoke tests without creating appointments
+        run: |
+          pip install playwright==1.56.0
+          python -m playwright install --with-deps chromium
+          python - <<'PY'
+          from playwright.sync_api import sync_playwright
+          import json, urllib.request
+          from urllib.parse import quote
+          base='https://book.a-esthetic.de/'
+          services=json.load(urllib.request.urlopen(base+'api/services/',timeout=20))['services']
+          with sync_playwright() as p:
+              browser=p.chromium.launch()
+              for size in [(1280,900),(390,844)]:
+                  page=browser.new_page(viewport={'width':size[0],'height':size[1]})
+                  for service in services:
+                      with page.expect_response(lambda r: '/api/staff/?service_id='+str(service['id']) in r.url) as response:
+                          page.goto(base+'?service='+quote(service['slug']),wait_until='domcontentloaded')
+                      assert response.value.ok
+                      page.locator('.step[data-step="2"].is-active').wait_for()
+                      page.locator('[data-back="1"]').first.click()
+                      page.locator('.step[data-step="1"].is-active').wait_for()
+                  page.goto(base+'?service=not-a-real-service',wait_until='domcontentloaded')
+                  page.locator('#booking-error').wait_for(state='visible')
+                  assert page.locator('.step[data-step="1"].is-active').count()==1
+                  page.goto(base,wait_until='domcontentloaded')
+                  page.locator('[data-service]').first.wait_for()
+                  assert page.locator('.step[data-step="1"].is-active').count()==1
+                  page.close()
+              browser.close()
+          print('PASS: all active service slugs, desktop/mobile, back navigation, invalid slug and ordinary entry')
+          PY
