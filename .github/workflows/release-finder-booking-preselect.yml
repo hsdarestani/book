@@ -35,30 +35,41 @@ jobs:
             base=2dcb201b9b84a329f4dcadce99a4cbea4de0128c
             echo "CURRENT_REVISION=$(git rev-parse HEAD)"
             test "$(git rev-parse HEAD)" = "$base" || { echo "BASE_MISMATCH"; exit 1; }
-            git status --porcelain --untracked-files=no
-            test -z "$(git status --porcelain --untracked-files=no)" || { echo "TRACKED_WORKTREE_DIRTY"; exit 1; }
-            echo "FETCHING_TARGET"
+            # Preserve the already-live marketing modifications; do not switch or reset checkout.
+            dirty="$(git diff --name-only | sort)"
+            expected="$(printf '%s\n' static/booking/meta-pageview.js templates/booking/index.html | sort)"
+            test "$dirty" = "$expected"
+            test -z "$(git diff --cached --name-only)"
             git fetch --no-tags origin "$BOOK_TARGET"
             git merge-base --is-ancestor "$base" "$BOOK_TARGET"
             scope="$(printf '%s\n' .github/workflows/release-finder-booking-preselect.yml static/booking/app.js templates/booking/index.html | sort)"
-            git diff --name-only "$base" "$BOOK_TARGET"
-            test "$(git diff --name-only "$base" "$BOOK_TARGET" | sort)" = "$scope" || { echo "SCOPE_MISMATCH"; exit 1; }
-            systemctl is-active aesthetic-book
-            systemctl is-active aesthetic-simplybook-sync.timer
+            test "$(git diff --name-only "$base" "$BOOK_TARGET" | sort)" = "$scope"
+            systemctl is-active --quiet aesthetic-book
+            systemctl is-active --quiet aesthetic-simplybook-sync.timer
             manage() { runuser -u aestheticbook -- bash -c 'set -ae; source /etc/aesthetic-book.env; exec /opt/aesthetic-book/venv/bin/python manage.py "$@"' _ "$@"; }
+            backup="$(mktemp -d /opt/aesthetic-book/remediation-rollbacks/finder-XXXXXXXX)"
+            chmod 700 "$backup"
+            cp -a static/booking/app.js "$backup/app.js"
+            cp -a templates/booking/index.html "$backup/index.html"
+            pixel_before="$(sha256sum static/booking/meta-pageview.js)"
             switched=0
             finish() {
               result=$?
               trap - EXIT
               if (( result != 0 && switched )); then
-                git switch -q --no-overwrite-ignore --detach "$base" && manage collectstatic --noinput --verbosity 0 && systemctl restart aesthetic-book || result=2
+                cp -a "$backup/app.js" static/booking/app.js
+                cp -a "$backup/index.html" templates/booking/index.html
+                manage collectstatic --noinput --verbosity 0 && systemctl restart aesthetic-book || result=2
                 echo "FINDER_ROLLBACK=$result"
               fi
               exit "$result"
             }
             trap finish EXIT
-            git switch -q --no-overwrite-ignore --detach "$BOOK_TARGET"
+            git diff "$base" "$BOOK_TARGET" -- static/booking/app.js templates/booking/index.html > "$backup/finder.patch"
+            git apply --check "$backup/finder.patch"
             switched=1
+            git apply "$backup/finder.patch"
+            test "$(sha256sum static/booking/meta-pageview.js)" = "$pixel_before"
             manage check
             manage collectstatic --noinput --verbosity 0
             systemctl restart aesthetic-book
@@ -69,6 +80,7 @@ jobs:
             systemctl is-active --quiet aesthetic-book
             systemctl is-active --quiet aesthetic-simplybook-sync.timer
             curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ -o /dev/null
+            echo "Scoped overlay preserves preexisting live changes; backup=$backup"
             python3 - <<'PY'
             import urllib.request, json, re
             from urllib.parse import urljoin
