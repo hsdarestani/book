@@ -1,0 +1,47 @@
+name: Read-only booking origin audit
+on:
+  push:
+    branches: ["ops/ssh-connectivity-check-20261208"]
+    paths: [".github/workflows/ops-booking-origin-audit-20261208.yml"]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read sanitized aggregate origin counts
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          timeout: 15s
+          command_timeout: 60s
+          script: |
+            set -eu
+            cd /opt/aesthetic-book/app
+            runuser -u aestheticbook -- bash -c "set -a; source /etc/aesthetic-book.env; set +a; /opt/aesthetic-book/venv/bin/python manage.py shell <<'PY'
+            from datetime import datetime, timezone
+            from collections import Counter
+            from django.db import connection, transaction
+            from booking.models import Appointment
+            with transaction.atomic():
+                with connection.cursor() as c:
+                    c.execute('SET TRANSACTION READ ONLY')
+                for minute in (52, 48, 40):
+                    lo = datetime(2026,12,8,17,minute,tzinfo=timezone.utc)
+                    hi = datetime(2026,12,8,17,54,tzinfo=timezone.utc)
+                    q = Appointment.objects.filter(created_at__gte=lo,created_at__lt=hi).values_list('idempotency_key','source','simplybook_booking_id')
+                    counts = Counter()
+                    for idem, source, remote in q:
+                        if (idem or '').startswith('simplybook-'):
+                            origin = 'SIMPLYBOOK_IMPORT'
+                        elif source in ('web','app','admin'):
+                            origin = 'LOCAL_' + source.upper() + ('_REMOTE_LINKED' if remote else '_NO_REMOTE_LINK')
+                        else:
+                            origin = 'UNKNOWN'
+                        counts[origin] += 1
+                    print('ORIGIN_AUDIT_WINDOW', minute, 'TOTAL', sum(counts.values()), 'GROUPS', sorted(counts.items()))
+            PY"
