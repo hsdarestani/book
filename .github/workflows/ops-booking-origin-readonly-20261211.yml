@@ -1,0 +1,41 @@
+name: Read-only booking origin audit
+on:
+  push:
+    branches: ["ops/booking-origin-readonly-20261211"]
+    paths: [".github/workflows/ops-booking-origin-readonly-20261211.yml"]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read sanitized appointment origin and link
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          timeout: 15s
+          command_timeout: 60s
+          script: |
+            set -eu
+            cd /opt/aesthetic-book/app
+            runuser -u aestheticbook -- bash -c "set -a; source /etc/aesthetic-book.env; set +a; /opt/aesthetic-book/venv/bin/python manage.py shell <<'PY'
+            from datetime import datetime, timezone
+            from zoneinfo import ZoneInfo
+            from django.db import connection, transaction
+            from booking.models import Appointment
+            berlin = ZoneInfo('Europe/Berlin')
+            with transaction.atomic():
+                with connection.cursor() as c:
+                    c.execute('SET TRANSACTION READ ONLY')
+                slot = datetime(2026,12,12,11,0,tzinfo=berlin)
+                q = Appointment.objects.filter(starts_at=slot,staff__display_name__icontains='Regaei',service__name__icontains='Botox').filter(service__name__icontains='Neupatient')
+                print('MATCH_COUNT',q.count())
+                for a in q:
+                    idem = a.idempotency_key or ''
+                    origin = 'SIMPLYBOOK_IMPORT' if idem.startswith('simplybook-') else ('LOCAL_'+a.source.upper() if a.source in ('web','app','admin') else 'UNKNOWN')
+                    print('ORIGIN',origin,'SOURCE',a.source if a.source in ('web','app','admin') else 'OTHER','REMOTE_LINK',bool(a.simplybook_booking_id),'SYNC_STATE',a.simplybook_sync_state,'STATUS',a.status,'CREATED_UTC',a.created_at.astimezone(timezone.utc).isoformat(),'UPDATED_UTC',a.updated_at.astimezone(timezone.utc).isoformat())
+            PY"
