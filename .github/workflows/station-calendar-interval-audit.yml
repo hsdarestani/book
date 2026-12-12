@@ -1,0 +1,78 @@
+name: Read-only Station calendar interval audit
+on:
+  push:
+    branches: [ops/station-calendar-interval-audit]
+    paths: ['.github/workflows/station-calendar-interval-audit.yml']
+permissions: {}
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Compare December Station timestamps and source dates
+        uses: appleboy/ssh-action@7eaf76671a0d7eec5d98ee897acda4f968735a17
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          fingerprint: ${{ secrets.SERVER_SSH_FINGERPRINT }}
+          timeout: 15s
+          command_timeout: 5m
+          script: |
+            set -eu
+            cd /opt/aesthetic-book/app
+            git rev-parse --short HEAD
+            set -a
+            . /etc/aesthetic-book.env
+            . /etc/aesthetic-simplybook-credentials.env
+            set +a
+            runuser -u aestheticbook --preserve-environment -- /opt/aesthetic-book/venv/bin/python manage.py shell <<'PY'
+            import os
+            import re
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            from django.db import connection, transaction
+            from booking.clinical_time import clinic_localtime
+            from booking.models import BlockedPeriod
+            from booking.management.commands.sync_simplybook_notes import AUTH_URL, NOTES_URL, MARKER_SEP, _request_json
+            zone = ZoneInfo('Europe/Berlin')
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute('SET TRANSACTION READ ONLY')
+                rows = list(BlockedPeriod.objects.filter(
+                    starts_at__lt=datetime(2026, 12, 20, tzinfo=zone),
+                    ends_at__gt=datetime(2026, 12, 14, tzinfo=zone),
+                    reason__iregex=r'(^|[\] ])station([ \u2063]|$)',
+                ).order_by('starts_at', 'ends_at'))
+                for row in rows:
+                    print('LOCAL_STATION', clinic_localtime(row.starts_at).isoformat(),
+                          clinic_localtime(row.ends_at).isoformat(), (row.ends_at-row.starts_at).total_seconds() // 60,
+                          'imported', bool(MARKER_SEP in row.reason))
+            points = []
+            for row in rows:
+                marker = row.reason.split(MARKER_SEP)
+                if len(marker) >= 3 and re.fullmatch('[\u200b\u200c]{1,63}', marker[1]):
+                    note_id = int(marker[1].translate(str.maketrans('\u200b\u200c', '01')), 2)
+                    if note_id:
+                        points.append(note_id)
+            if points:
+                try:
+                    company = os.environ['SIMPLYBOOK_COMPANY_LOGIN']
+                    auth = _request_json(AUTH_URL, method='POST', payload={
+                        'company': company, 'login': os.environ['SIMPLYBOOK_USER_LOGIN'],
+                        'password': os.environ['SIMPLYBOOK_USER_PASSWORD'],
+                    }, timeout=12)
+                    token = auth.get('token')
+                    if not token:
+                        raise ValueError('Missing source token')
+                    for note_id in sorted(set(points))[:20]:
+                        note = _request_json(f'{NOTES_URL}/{note_id}', headers={
+                            'X-Company-Login': company, 'X-Token': token,
+                        }, timeout=12)
+                        times = [note.get('start_date_time') or note.get('from'), note.get('end_date_time') or note.get('to')]
+                        if all(re.fullmatch(r'[0-9T :+Z.-]{10,40}', str(value)) for value in times):
+                            print('SOURCE_STATION', *times)
+                except Exception:
+                    print('SOURCE_READ_UNAVAILABLE')
+            PY
