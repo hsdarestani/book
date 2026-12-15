@@ -41,9 +41,9 @@ jobs:
             with transaction.atomic():
                 with connection.cursor() as c:
                     c.execute('SET TRANSACTION READ ONLY')
-                for label, h, m, day in [('A',11,55,17),('B',17,18,18)]:
-                    t = datetime(2026,12,14,h,m,tzinfo=timezone.utc)
-                    s = datetime(2026,12,day,17,30,tzinfo=timezone.utc)
+                for label, h, m, day in [('NEW',10,18,19)]:
+                    t = datetime(2026,12,15,h,m,tzinfo=timezone.utc)
+                    s = datetime(2026,12,day,14,30,tzinfo=timezone.utc)
                     q = Appointment.objects.filter(starts_at=s)
                     recent = q.filter(created_at__gte=t-timedelta(minutes=15),created_at__lt=t+timedelta(minutes=2))
                     print('ORIGIN_AUDIT', label, 'CORRELATED', summary(recent), 'SLOT_TOTAL', summary(q))
