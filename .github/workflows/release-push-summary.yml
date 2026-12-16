@@ -1,0 +1,87 @@
+name: Guarded Book push summary release
+on:
+  push:
+    branches: [ops/book-notification-summaries]
+    paths: ['.github/workflows/release-push-summary.yml']
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Validate the isolated Book bridge
+        env:
+          DJANGO_DEBUG: '1'
+        run: |
+          pip install -r requirements.txt
+          python manage.py test booking.test_push_summary_views --noinput
+          node --check static/booking/push-summary-popup.js
+      - uses: appleboy/ssh-action@v1.2.0
+        env:
+          BOOK_TARGET: ${{ github.sha }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          envs: BOOK_TARGET
+          command_timeout: 6m
+          script: |
+            set -euo pipefail
+            app=/opt/aesthetic-book/app
+            baseline=05690bff948a5cc1146b7df23ab0db3cb3803e06
+            backup=/opt/aesthetic-book/remediation-rollbacks
+            install -d -m 0700 "$backup"
+            exec 9>"$backup/release.lock"
+            flock -n 9
+            test "$(git -C "$app" rev-parse HEAD)" = "$baseline"
+            branch=$(git -C "$app" symbolic-ref --quiet --short HEAD || true)
+            git -C "$app" fetch --no-tags origin "$BOOK_TARGET"
+            git -C "$app" merge-base --is-ancestor "$baseline" "$BOOK_TARGET"
+            git -C "$app" diff --name-only "$baseline" "$BOOK_TARGET" | diff -u - <(printf '%s\n' \
+              .github/workflows/release-push-summary.yml booking/app_admin_middleware.py \
+              booking/push_summary_views.py booking/test_push_summary_views.py booking/urls.py \
+              static/booking/push-summary-popup.js)
+            test -z "$(git -C "$app" status --porcelain -- booking/app_admin_middleware.py booking/urls.py booking/push_summary_views.py static/booking/push-summary-popup.js)"
+            asset="$app/staticfiles/booking/push-summary-popup.js"
+            test ! -e "$asset" && test -d "$(dirname "$asset")"
+            systemctl is-active --quiet aesthetic-book
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+            rollback() {
+              rc=$?
+              if (( rc != 0 )); then
+                rm -f -- "$asset"
+                if [[ -n "$branch" ]]; then
+                  git -C "$app" switch --no-overwrite-ignore "$branch"
+                else
+                  git -C "$app" switch --no-overwrite-ignore --detach "$baseline"
+                fi
+                systemctl restart aesthetic-book
+                curl -fsS --retry 5 --retry-connrefused --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+                echo BOOK_PUSH_SUMMARY_ROLLBACK_VERIFIED
+              fi
+              exit "$rc"
+            }
+            trap rollback EXIT
+            git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_TARGET"
+            install -m 0644 "$app/static/booking/push-summary-popup.js" "$asset"
+            systemctl restart aesthetic-book
+            for attempt in {1..12}; do
+              code=$(curl -sS --max-time 8 -o /dev/null -w '%{http_code}' https://book.a-esthetic.de/verwaltung/api/push-summaries/ || true)
+              if [[ "$code" == 403 ]] && systemctl is-active --quiet aesthetic-book; then break; fi
+              sleep 2
+            done
+            test "$code" = 403
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+            curl -fsS --compressed --max-time 8 "https://book.a-esthetic.de/static/booking/push-summary-popup.js?v=$BOOK_TARGET" | cmp -s "$asset" -
+            trap - EXIT
+            echo "BOOK_PUSH_SUMMARY_DEPLOYED=$BOOK_TARGET"
