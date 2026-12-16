@@ -188,6 +188,10 @@ def notify_admin_pending_created(appointment):
     return _notify_admin_action(appointment, event='admin_created', title='Neue Terminanfrage', email_event='created')
 
 
+def notify_admin_sync_review(appointment):
+    return _notify_admin_action(appointment, event='admin_status_changed', title='SimplyBook-Abgleich prüfen', email_event='status_changed')
+
+
 def notify_admin_confirmed(appointment):
     return _notify_admin_action(appointment, event='admin_status_changed', title='Termin bestätigt', email_event='status_changed')
 

@@ -58,11 +58,11 @@ class CustomerAdmin(admin.ModelAdmin):
 
 @admin.register(Appointment)
 class AppointmentAdmin(admin.ModelAdmin):
-    list_display = ('starts_at', 'customer', 'service', 'staff', 'status', 'source')
-    list_filter = ('status', 'source', 'service', 'staff')
+    list_display = ('starts_at', 'customer', 'service', 'staff', 'status', 'simplybook_sync_state', 'source')
+    list_filter = ('status', 'simplybook_sync_state', 'source', 'service', 'staff')
     search_fields = ('customer__first_name', 'customer__last_name', 'customer__email', 'customer__phone')
     date_hierarchy = 'starts_at'
-    readonly_fields = ('public_id', 'idempotency_key', 'created_at', 'updated_at')
+    readonly_fields = ('public_id', 'idempotency_key', 'simplybook_sync_state', 'simplybook_booking_id', 'created_at', 'updated_at')
     autocomplete_fields = ('customer',)
 
 

@@ -343,7 +343,7 @@ def sync_existing(pk, *, apply=False, call=None):
         locked.simplybook_sync_state='sending'
         locked.simplybook_event_id=str(event)
         locked.simplybook_remote_ends_at=remote_end
-        locked.save(update_fields=['simplybook_sync_state','simplybook_event_id','simplybook_remote_ends_at'])
+        locked.save(update_fields=['simplybook_sync_state','simplybook_event_id','simplybook_remote_ends_at','updated_at'])
     try:
         client=_get_client(call,item.customer,apply=True)
         Appointment.objects.filter(pk=pk,simplybook_sync_state='sending').update(simplybook_client_id=str(client))

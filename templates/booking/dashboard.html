@@ -107,6 +107,7 @@
 
 {% if not doctor_mode %}{% include "booking/_premium_sidebar.html" with active=admin_page|default:'calendar' %}{% endif %}
 <main class="admin-shell sb-admin-shell">
+{% if pending_sync_count or sync_review_count %}<aside role="status" style="margin:12px;padding:12px 16px;border:1px solid #d5ad61;border-radius:10px;background:#fff8e9;color:#654600"><strong>SimplyBook-Abgleich:</strong> {{ pending_sync_count }} ausstehend · {{ sync_review_count }} zur Prüfung. Diese Anfragen sind noch nicht extern bestätigt.</aside>{% endif %}
   {% if doctor_mode %}
   <header class="admin-topbar sb-desktop-topbar">
     <div class="admin-brand">
