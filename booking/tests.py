@@ -148,6 +148,23 @@ class BookingApiTests(TestCase):
              for offset in range(0, 91, 30)],
         )
 
+    @patch('booking.mobile_api.public_availability_enabled', return_value=True)
+    @patch('booking.mobile_api.integrated', return_value=True)
+    @patch('booking.mobile_api.cached_source_window', return_value=({}, []))
+    def test_legacy_daily_slots_use_same_canonical_window(self, window_mock, integrated_mock, enabled_mock):
+        from .clinical_time import clinic_localdate
+        today = clinic_localdate()
+        for offset in (0, 1, 29):
+            response = self.client.get('/api/mobile/slots/', {
+                'service_id': self.service.pk, 'staff_id': self.staff.pk,
+                'day': (today + timedelta(days=offset)).isoformat(),
+            })
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertIn('slots', response.json())
+        self.assertEqual(window_mock.call_count, 3)
+        for args, kwargs in window_mock.call_args_list:
+            self.assertEqual(args[2:], (today, today + timedelta(days=29)))
+
     @patch('booking.mobile_api.booking_source_availability')
     def test_mobile_slots_range_rejects_out_of_horizon_before_vendor_call(self, source_mock):
         response = self.client.get('/api/mobile/slots/', {
