@@ -259,6 +259,7 @@ class APlusAdminNavigationMiddleware:
                 '/verwaltung/arzt/', '/verwaltung/logout/', '/verwaltung/login/',
                 '/verwaltung/app/', '/verwaltung/app-sso/',
                 '/verwaltung/api/calendar-day/', '/verwaltung/api/day-availability/',
+                '/verwaltung/api/push-summaries/',
             }
             # Customer IDs are additionally checked in the view and file
             # endpoint. Do not allow shared app/patient API routes here.
@@ -275,7 +276,7 @@ class APlusAdminNavigationMiddleware:
             view_only
             and request.path.startswith('/verwaltung/')
             and request.method not in {'GET', 'HEAD', 'OPTIONS'}
-            and request.path not in {'/verwaltung/app-sso/', '/verwaltung/arzt/', '/verwaltung/api/day-availability/'}
+            and request.path not in {'/verwaltung/app-sso/', '/verwaltung/arzt/', '/verwaltung/api/day-availability/', '/verwaltung/api/push-summaries/'}
             and not (qamar_scope and own_patient_route)
         ):
             return HttpResponseForbidden('Dieser Zugang ist nur zum Ansehen freigeschaltet.')
@@ -455,6 +456,10 @@ class APlusAdminNavigationMiddleware:
             if finish and '</head>' in html:
                 html = html.replace(finish.group(0), '', 1)
                 html = html.replace('</head>', finish.group(0) + '</head>', 1)
+
+        if request.session.get('aplus_app_admin') and request.user.is_authenticated and '</body>' in html:
+            if 'data-aplus-push-summary' not in html:
+                html = html.replace('</body>', '<script defer src="/static/booking/push-summary-popup.js?v=20261217" data-aplus-push-summary></script></body>', 1)
 
         response.content = html.encode(response.charset or 'utf-8')
         if response.has_header('Content-Length'):
