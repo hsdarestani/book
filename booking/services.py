@@ -128,13 +128,14 @@ def create_appointment(*, customer, service, staff, starts_at, message='', idemp
     return appointment, True
 
 
-def booking_source_availability(service, staff, day, end_day=None):
+def booking_source_availability(service, staff, day, end_day=None, *, read_only=False):
     """Fetch the vendor grid only for the active SimplyBook integration."""
-    from .simplybook_outbound import SERVICE_MAP, integrated, public_availability_enabled, session, source_slots
+    from .simplybook_outbound import SERVICE_MAP, integrated, public_availability_enabled, session, availability_read_session, source_slots
 
     if not public_availability_enabled() or not integrated(service, staff):
         return None
-    return source_slots(session(), SERVICE_MAP[service.slug][0], day.isoformat(), (end_day or day).isoformat())
+    call = availability_read_session() if read_only else session()
+    return source_slots(call, SERVICE_MAP[service.slug][0], day.isoformat(), (end_day or day).isoformat())
 
 
 def source_day(booked, day):
