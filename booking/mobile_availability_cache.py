@@ -99,7 +99,7 @@ def cached_source_window(service, staff, start, finish, *, fetch):
         if cache.get(COOLDOWN_KEY):
             raise AvailabilityReadBusy('source_availability_cooldown')
         try:
-            result = fetch(service, staff, start, finish)
+            result = fetch(service, staff, start, finish, read_only=True)
         except SOURCE_AVAILABILITY_ERRORS as error:
             message = str(error).casefold()
             limited = any(marker in message for marker in ('too many', 'rate limit', 'http 429'))
