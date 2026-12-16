@@ -1,4 +1,4 @@
-name: Diagnose live SimplyBook availability windows
+name: Verify local outage fallback readiness without vendor requests
 on:
   push:
     branches: [release/mobile-availability-20261217]
@@ -21,74 +21,58 @@ jobs:
             pid=$(systemctl show aesthetic-book --property=MainPID --value)
             test "$pid" -gt 1
             /opt/aesthetic-book/venv/bin/python - "$pid" <<'PY'
-            import os,sys,json,shlex,urllib.request,urllib.error
+            import os, sys, pwd
             from pathlib import Path
             from datetime import timedelta
-            env=dict(part.split(b'=',1) for part in Path('/proc/'+sys.argv[1]+'/environ').read_bytes().split(b'\0') if b'=' in part)
-            env={k.decode():v.decode(errors='replace') for k,v in env.items()}
-            names=('SIMPLYBOOK_COMPANY_LOGIN','SIMPLYBOOK_USER_LOGIN','SIMPLYBOOK_API_USER_KEY','SIMPLYBOOK_USER_PASSWORD')
-            creds={key:env.get(key,'').strip() for key in names}
             try:
-                if env.get('CREDENTIALS_DIRECTORY'):
-                    for line in (Path(env['CREDENTIALS_DIRECTORY'])/'simplybook').read_text().splitlines():
-                        parts=shlex.split(line)
-                        if len(parts)==2 and parts[0]=='export':
-                            key,_,value=parts[1].partition('=')
-                            if key in creds and not creds[key]: creds[key]=value.strip()
-            except (OSError,ValueError): pass
-            company,user,key,password=(creds[n] for n in names)
-            matches=company.casefold()=='aplusesthetic'
-            print('DASHBOARD_COMPANY_MATCH='+str(matches))
-            try:
+                proc = Path('/proc/'+sys.argv[1])
+                env = {k.decode():v.decode(errors='replace') for k,v in (part.split(b'=',1) for part in (proc/'environ').read_bytes().split(b'\0') if b'=' in part)}
                 os.environ.update(env)
+                if os.geteuid() == 0:
+                    uid, gid = proc.stat().st_uid, proc.stat().st_gid
+                    account = pwd.getpwuid(uid)
+                    os.initgroups(account.pw_name, gid)
+                    os.setgid(gid)
+                    os.setuid(uid)
                 os.chdir('/opt/aesthetic-book/app')
-                sys.path.insert(0,os.getcwd())
+                sys.path.insert(0, os.getcwd())
                 os.environ.setdefault('DJANGO_SETTINGS_MODULE','config.settings')
                 import django
                 django.setup()
+                print('DJANGO_INITIALIZED=True')
+            except Exception:
+                print('DJANGO_INITIALIZED=False')
+                sys.exit(0)
+            try:
+                from django.db import connection, transaction
                 from booking.models import ExternalSyncState, StaffMember, DailyAvailabilityOverride, Service
                 from booking.clinical_time import clinic_localdate
                 from booking.services import available_slots
-                today=clinic_localdate()
-                staff=StaffMember.objects.get(display_name='Frau Ariane Regaei')
-                service=Service.objects.get(slug='aesthetische-erstberatung')
-                known=DailyAvailabilityOverride.objects.filter(staff=staff,date__gte=today,date__lte=today+timedelta(days=90))
-                ready=ExternalSyncState.objects.filter(source='simplybook',last_success_at__isnull=False).exists() and known.exists() and staff.active and service.active and service.bookable
-                print('USABLE_LOCAL_SNAPSHOT_PRESENT='+str(bool(ready)))
-                possible=ready and any(available_slots(service,staff,date) for date in known.filter(closed=False).values_list('date',flat=True)[:30])
-                print('LOCAL_REQUEST_TIMES_PRESENT='+str(bool(possible)))
+                from booking.availability_outage import synchronized_days
+                from booking.simplybook_outbound import integrated
+                with transaction.atomic():
+                    if connection.vendor == 'postgresql':
+                        with connection.cursor() as cur:
+                            cur.execute('SET TRANSACTION READ ONLY')
+                    elif connection.vendor == 'sqlite':
+                        with connection.cursor() as cur:
+                            cur.execute('PRAGMA query_only = ON')
+                    else:
+                        raise RuntimeError('unsupported engine')
+                    day = clinic_localdate()
+                    staff = StaffMember.objects.filter(display_name='Frau Ariane Regaei', active=True).first()
+                    service = Service.objects.filter(slug='aesthetische-erstberatung',active=True,bookable=True).first()
+                    print('LOCAL_DB_READ_SUCCEEDED=True')
+                    print('INTEGRATED_CATALOG_PRESENT='+str(bool(service and staff and integrated(service,staff))))
+                    marker = ExternalSyncState.objects.filter(source='simplybook',last_success_at__isnull=False).exists()
+                    print('SUCCESSFUL_LOCAL_SYNC_MARKER_PRESENT='+str(marker))
+                    if not service or not staff or not marker:
+                        print('OUTAGE_SNAPSHOT_READY=False')
+                        sys.exit(0)
+                    known = synchronized_days(service,staff,day,day+timedelta(days=90))
+                    print('OUTAGE_SNAPSHOT_READY='+str(bool(known)))
+                    print('OUTAGE_REQUEST_SLOTS_PRESENT='+str(any(available_slots(service,staff,date) for date in sorted(known))))
+                    transaction.set_rollback(True)
             except Exception:
-                print('LOCAL_SNAPSHOT_CHECK_SUCCEEDED=False')
-            if not matches or not user or not (key or password):
-                print('REGIONAL_CHECK_ALLOWED=False'); sys.exit(0)
-            class NoRedirect(urllib.request.HTTPRedirectHandler):
-                def redirect_request(self,*args,**kwargs): return None
-            client=urllib.request.build_opener(NoRedirect())
-            host='https://user-api.simplybook.it'
-            def call(path,method,params,headers=None):
-                try:
-                    req=urllib.request.Request(host+path,data=json.dumps({'jsonrpc':'2.0','method':method,'params':params,'id':1}).encode(),headers={'Content-Type':'application/json',**(headers or {})})
-                    with client.open(req,timeout=10) as res: body=json.load(res)
-                    if not isinstance(body,dict) or body.get('error'):
-                        err=body.get('error',{}) if isinstance(body,dict) else {}
-                        print(method+'_EXACT_TOO_MANY='+str(isinstance(err,dict) and err.get('code')==-32600 and str(err.get('message','')).strip().casefold()=='too many requests'))
-                        return None
-                    return body.get('result')
-                except Exception: return None
-            token=call('/login','getUserToken',[company,user,key or password])
-            print('EU_AUTHENTICATION_SUCCEEDED='+str(isinstance(token,str) and bool(token)))
-            if not isinstance(token,str) or not token: sys.exit(0)
-            headers={'X-Company-Login':company,'X-User-Token':token}
-            info=call('/admin','getCompanyInfo',[],headers)
-            valid=isinstance(info,dict) and str(info.get('login','')).casefold()==company.casefold()
-            print('EU_COMPANY_READ_MATCHES='+str(valid))
-            if not valid: sys.exit(0)
-            from datetime import datetime
-            from zoneinfo import ZoneInfo
-            day=datetime.now(ZoneInfo('Europe/Berlin')).date().isoformat()
-            matrix=call('/admin','getStartTimeMatrix',[day,day,8,2,1],headers)
-            print('EU_MATRIX_READ_SUCCEEDED='+str(isinstance(matrix,dict)))
-            if not isinstance(matrix,dict): sys.exit(0)
-            reserved=call('/admin','getReservedTimeIntervals',[day,day,8,2,1],headers)
-            print('EU_RESERVED_READ_SUCCEEDED='+str(isinstance(reserved,dict)))
+                print('OUTAGE_SNAPSHOT_CHECK_SUCCEEDED=False')
             PY
