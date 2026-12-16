@@ -1,0 +1,31 @@
+name: Check mobile booking release baselines
+on:
+  push:
+    branches: [release/mobile-availability-20261217]
+    paths: ['.github/workflows/check-mobile-availability-baselines.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 2m
+          script: |
+            set -eu
+            app=/opt/aesthetic-book/app
+            echo "BOOK_HEAD=$(git -C "$app" rev-parse HEAD)"
+            echo "BOOK_TRACKED_CHANGE_COUNT=$(git -C "$app" status --porcelain --untracked-files=no | wc -l)"
+            for file in booking/mobile_api.py booking/services.py booking/simplybook_outbound.py; do
+              echo "$file LIVE_BLOB=$(git -C "$app" hash-object "$app/$file") HEAD_BLOB=$(git -C "$app" rev-parse "HEAD:$file")"
+            done
+            for file in index.html booking-book-flow.js; do
+              path="/opt/a-esthetic-web/site/$file"
+              if test -f "$path"; then echo "$file LIVE_BLOB=$(git hash-object "$path")"; else echo "$file MISSING"; fi
+            done
+            if systemctl is-active --quiet aesthetic-book; then echo 'BOOK_SERVICE_ACTIVE'; fi
