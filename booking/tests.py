@@ -111,6 +111,36 @@ class BookingApiTests(TestCase):
         self.assertEqual(available_slots(self.service, self.staff, timezone.localdate() - timedelta(days=1)), [])
         self.assertEqual(available_slots(self.service, self.staff, timezone.localdate() + timedelta(days=91)), [])
 
+    @patch('booking.mobile_api.booking_source_availability', return_value=None)
+    def test_mobile_slots_range_matches_daily_and_fetches_source_once(self, source_mock):
+        slot = self.future_slot(days=2)
+        day = slot.date()
+        BlockedPeriod.objects.create(staff=self.staff, starts_at=slot,
+                                     ends_at=slot + timedelta(hours=1), reason='Fortbildung')
+        params = {'service_id': self.service.pk, 'staff_id': self.staff.pk, 'day': day.isoformat()}
+        response = self.client.get('/api/mobile/slots/', {**params, 'days': 3})
+        self.assertEqual(response.status_code, 200, response.content)
+        source_mock.assert_called_once_with(self.service, self.staff, day, day + timedelta(days=2))
+        data = response.json()
+        self.assertEqual(data['range_days'], 3)
+        self.assertEqual(len(data['days']), 3)
+        self.assertNotIn(slot.isoformat(), data['days'][0]['slots'])
+        for group in data['days']:
+            daily = self.client.get('/api/mobile/slots/', {**params, 'day': group['date']})
+            self.assertEqual(daily.status_code, 200, daily.content)
+            self.assertEqual(daily.json()['slots'], group['slots'])
+            self.assertNotIn('days', daily.json())
+
+    @patch('booking.mobile_api.booking_source_availability')
+    def test_mobile_slots_range_rejects_out_of_horizon_before_vendor_call(self, source_mock):
+        response = self.client.get('/api/mobile/slots/', {
+            'service_id': self.service.pk, 'staff_id': self.staff.pk,
+            'day': self.future_slot(days=2).date().isoformat(), 'days': 91,
+        })
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(response.json()['error'], 'invalid_day_range')
+        source_mock.assert_not_called()
+
     def test_mobile_slots_aggregate_staff(self):
         slot = self.future_slot()
         response = self.client.get(f'/api/mobile/slots/?service_id={self.service.pk}&day={slot.date().isoformat()}')
