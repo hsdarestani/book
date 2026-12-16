@@ -173,11 +173,19 @@ def mobile_slots(request):
     if not service:
         return _error('service_not_found', 'Diese Terminart ist aktuell nicht verfügbar.', 400)
 
-    day = parse_date(str(request.GET.get('day') or ''))
-    if not day:
+    try:
+        day = parse_date(str(request.GET.get('day') or ''))
+        range_requested = 'days' in request.GET
+        days = int(request.GET.get('days', '1'))
+    except (ValueError, TypeError):
         return _error('invalid_day', 'Bitte wählen Sie ein gültiges Datum.', 400)
-    if day < clinic_localdate() or day > clinic_localdate() + timedelta(days=BOOKING_HORIZON_DAYS):
+    today = clinic_localdate()
+    horizon = today + timedelta(days=BOOKING_HORIZON_DAYS)
+    if not day or day < today or day > horizon:
         return _error('invalid_day', 'Dieses Datum liegt außerhalb des Buchungszeitraums.', 400)
+    if not 1 <= days <= BOOKING_HORIZON_DAYS + 1 or days > (horizon - day).days + 1:
+        return _error('invalid_day_range', 'Der Zeitraum liegt außerhalb des Buchungszeitraums.', 400)
+    end_day = day + timedelta(days=days - 1)
 
     staff_id = request.GET.get('staff_id') or None
     exclude_id = request.GET.get('exclude_appointment_id')
@@ -202,25 +210,39 @@ def mobile_slots(request):
     if not staff.exists():
         return _error('staff_not_found', 'Für diese Terminart ist aktuell kein passender Termin verfügbar.', 400)
 
-    slots = set()
+    dates = [day + timedelta(days=offset) for offset in range(days)]
+    slots_by_day = {date: set() for date in dates}
     provider_available = False
     for member in staff:
         try:
-            source = booking_source_availability(service, member, day)
+            # One vendor session and date-range lookup per provider instead of
+            # repeating login, time matrix and reservations for every day.
+            source = (booking_source_availability(service, member, day, end_day)
+                      if range_requested else booking_source_availability(service, member, day))
         except SOURCE_AVAILABILITY_ERRORS:
             continue
         provider_available = True
-        slots.update(available_slots(
-            service, member, day, exclude_appointment_id=exclude_id, reserved_duration=reserved_duration,
-            source_availability=source_day(source, day),
-        ))
+        for date in dates:
+            slots_by_day[date].update(available_slots(
+                service, member, date, exclude_appointment_id=exclude_id,
+                reserved_duration=reserved_duration, source_availability=source_day(source, date),
+            ))
     if not provider_available:
         return _error('source_availability_unavailable', 'Die Terminverfügbarkeit kann gerade nicht geprüft werden.', 503)
+    if range_requested:
+        return JsonResponse({
+            'ok': True,
+            'service_id': service.pk,
+            'range_days': days,
+            'days': [{'date': date.isoformat(), 'slots': [slot.isoformat() for slot in sorted(slots_by_day[date])]}
+                     for date in dates],
+            'source_answers_required': False,
+        })
     return JsonResponse({
         'ok': True,
         'service_id': service.pk,
         'day': day.isoformat(),
-        'slots': [item.isoformat() for item in sorted(slots)],
+        'slots': [item.isoformat() for item in sorted(slots_by_day[day])],
         'source_answers_required': False,
     })
 
