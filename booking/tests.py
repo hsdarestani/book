@@ -131,6 +131,23 @@ class BookingApiTests(TestCase):
             self.assertEqual(daily.json()['slots'], group['slots'])
             self.assertNotIn('days', daily.json())
 
+    @patch('booking.mobile_api.booking_source_availability', return_value=None)
+    def test_mobile_slots_range_chunks_vendor_windows(self, source_mock):
+        from .clinical_time import clinic_localdate
+        day = clinic_localdate()
+        response = self.client.get('/api/mobile/slots/', {
+            'service_id': self.service.pk, 'staff_id': self.staff.pk,
+            'day': day.isoformat(), 'days': 91,
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(len(response.json()['days']), 91)
+        self.assertEqual(source_mock.call_count, 4)
+        self.assertEqual(
+            [(args[2], args[3]) for args, kwargs in source_mock.call_args_list],
+            [(day + timedelta(days=offset), day + timedelta(days=min(offset + 29, 90)))
+             for offset in range(0, 91, 30)],
+        )
+
     @patch('booking.mobile_api.booking_source_availability')
     def test_mobile_slots_range_rejects_out_of_horizon_before_vendor_call(self, source_mock):
         response = self.client.get('/api/mobile/slots/', {
