@@ -1,0 +1,96 @@
+name: Guarded mobile availability backend release
+on:
+  push:
+    branches: [release/mobile-availability-20261217]
+    paths: ['.github/workflows/release-mobile-availability-20261217.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Apply exact validated source only if the live checkout matches its scope
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -euo pipefail
+            app=/opt/aesthetic-book/app
+            target=2acfd32b7f105c9a10df6604b25ae3960ca473f4
+            base=b47287a8c68c053dc8e8f159a6f75a1e68674717
+            lock=/opt/aesthetic-book/remediation-rollbacks
+            install -d -m 0700 "$lock"
+            exec 9>"$lock/release.lock"
+            flock -n 9
+            old=$(git -C "$app" rev-parse HEAD)
+            old_branch=$(git -C "$app" symbolic-ref --quiet --short HEAD || true)
+            test -z "$(git -C "$app" status --porcelain --untracked-files=no)" || { echo 'Tracked production changes; no release applied.'; exit 1; }
+            git -C "$app" fetch --no-tags origin "$target" "$base"
+            for file in booking/mobile_api.py booking/tests.py; do
+              test "$(git -C "$app" rev-parse "$old:$file")" = "$(git -C "$app" rev-parse "$base:$file")" || { echo "Unexpected live baseline for $file; no release applied."; exit 1; }
+            done
+            git -C "$app" merge-base --is-ancestor "$old" "$target" || { echo 'Diverged production revision; no release applied.'; exit 1; }
+            changes=$(git -C "$app" diff --name-only "$old" "$target")
+            if test "$changes" != "$(printf '%s\n' booking/mobile_api.py booking/tests.py)"; then
+              echo 'Production delta exceeds approved two-file scope; no release applied.'
+              exit 1
+            fi
+            health() {
+              for i in $(seq 1 12); do
+                if systemctl is-active --quiet aesthetic-book && curl -fsS --max-time 5 https://book.a-esthetic.de/api/health/ >/dev/null; then return 0; fi
+                sleep 2
+              done
+              return 1
+            }
+            health
+            git -C "$app" show "$target:booking/mobile_api.py" | /opt/aesthetic-book/venv/bin/python -c 'import sys; compile(sys.stdin.read(), "mobile_api.py", "exec")'
+            cutover=0
+            rollback() {
+              rc=$?
+              if test "$rc" -ne 0 && test "$cutover" = 1; then
+                if { if test -n "$old_branch"; then git -C "$app" switch --no-overwrite-ignore "$old_branch"; else git -C "$app" switch --no-overwrite-ignore --detach "$old"; fi; } && systemctl restart aesthetic-book && health; then
+                  echo 'BOOK_ROLLBACK_VERIFIED'
+                else
+                  echo 'BOOK_ROLLBACK_FAILED' >&2
+                  rc=2
+                fi
+              fi
+              exit "$rc"
+            }
+            trap rollback EXIT
+            cutover=1
+            git -C "$app" switch --no-overwrite-ignore --detach "$target"
+            systemctl restart aesthetic-book
+            health
+            /opt/aesthetic-book/venv/bin/python - <<'PY'
+            import json, time, urllib.request, urllib.parse
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            base = 'https://book.a-esthetic.de'
+            def read(path, query=None, timeout=8):
+                url = base + path + ('?' + urllib.parse.urlencode(query) if query else '')
+                with urllib.request.urlopen(url, timeout=timeout) as response:
+                    return json.load(response)
+            services = read('/api/services/')['services']
+            service = next(item for item in services if item['name'] == 'Ästhetische Erstberatung')
+            staff = read('/api/staff/', {'service_id': service['id']})['staff']
+            member = next(item for item in staff if 'Ariane' in item['name'])
+            params = {'service_id': service['id'], 'staff_id': member['id'], 'day': datetime.now(ZoneInfo('Europe/Berlin')).date().isoformat(), 'days': 91}
+            start = time.monotonic()
+            result = read('/api/mobile/slots/', params, timeout=27)
+            elapsed = time.monotonic() - start
+            assert elapsed < 28 and result['ok'] and result['range_days'] == 91 and len(result['days']) == 91
+            assert all(isinstance(item['slots'], list) for item in result['days'])
+            print('BOOK_RANGE_91_LIVE_OK elapsed_seconds=%.2f' % elapsed)
+            PY
+            test "$(git -C "$app" rev-parse HEAD)" = "$target"
+            echo "BOOK_BACKEND_DEPLOYED=$target"
