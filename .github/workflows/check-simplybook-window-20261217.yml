@@ -20,39 +20,99 @@ jobs:
             set -eu
             app=/opt/aesthetic-book/app
             echo "LIVE_REVISION=$(git -C "$app" rev-parse HEAD)"
-            journalctl -u aesthetic-book --since '5 minutes ago' --no-pager -o cat | python3 -c 'import sys,re,collections; pat=re.compile(r"SimplyBook outbound method=([A-Za-z]+) code=(-?\d+|unknown) categories=([a-z, ]+)"); print("RECENT_VENDOR_ERRORS_BEFORE_PROBE",dict(collections.Counter(m.groups() for l in sys.stdin if (m:=pat.search(l)))))'
-            /opt/aesthetic-book/venv/bin/python - <<'PY'
-            import json,time,urllib.request,urllib.parse,urllib.error
+            echo "SYNC_TIMER=$(systemctl is-active aesthetic-simplybook-sync.timer)"
+            echo "SYNC_LAST_RESULT=$(systemctl show aesthetic-simplybook-sync.service --property=Result --value)"
+            journalctl -u aesthetic-simplybook-sync.service --since '24 hours ago' --no-pager -o cat | python3 -c 'import sys,re,collections; c=collections.Counter(); lines=sys.stdin; [c.update([("too_many" if "too many requests" in l.lower() else "login_failure" if any(k in l.lower() for k in ("invalid token","failed login","access denied","missing_credentials")) else "other_rpc_failure" if "rpc " in l.lower() and "failed:" in l.lower() else "completed" if any(k in l.lower() for k in ("sync completed","finished aesthetic","deactivated successfully")) else "other")]) for l in lines]; c.pop("other",None); print("SYNC_LOG_COUNTS",dict(c))'
+            pid=$(systemctl show aesthetic-book --property=MainPID --value)
+            test "$pid" -gt 1
+            /opt/aesthetic-book/venv/bin/python - "$pid" <<'PY'
+            import os, sys, json, shlex, urllib.request, urllib.error, urllib.parse, re, time, hashlib
+            from pathlib import Path
             from datetime import datetime
             from zoneinfo import ZoneInfo
-            book='https://book.a-esthetic.de'
-            app='https://app.a-esthetic.de'
-            def read(base,path,params=None):
-                url=base+path+('?' + urllib.parse.urlencode(params) if params else '')
+            env = dict(part.split(b'=', 1) for part in Path('/proc/'+sys.argv[1]+'/environ').read_bytes().split(b'\0') if b'=' in part)
+            env = {k.decode(): v.decode(errors='replace') for k,v in env.items()}
+            names=('SIMPLYBOOK_COMPANY_LOGIN','SIMPLYBOOK_USER_LOGIN','SIMPLYBOOK_API_USER_KEY','SIMPLYBOOK_USER_PASSWORD')
+            def read_config(path):
+                result={}
+                try:
+                    for line in Path(path).read_text().splitlines():
+                        if not line.strip() or line.lstrip().startswith('#'): continue
+                        try: parts=shlex.split(line)
+                        except ValueError: continue
+                        if len(parts)==2 and parts[0]=='export': parts=parts[1:]
+                        if len(parts)==1:
+                            key,sep,value=parts[0].partition('=')
+                            if sep and key in names: result[key]=value.strip()
+                except OSError: pass
+                return result
+            creds={key:env.get(key,'').strip() for key in names}
+            directory=env.get('CREDENTIALS_DIRECTORY')
+            if directory and not (creds[names[0]] and creds[names[1]] and (creds[names[2]] or creds[names[3]])):
+                for key,value in read_config(Path(directory)/'simplybook').items():
+                    if not creds[key]: creds[key]=value
+            company,user,key,password=(creds[n] for n in names)
+            sync=read_config('/etc/aesthetic-simplybook-credentials.env')
+            sync.update(read_config('/etc/aesthetic-book.env'))
+            print('CONFIG', 'company_present='+str(bool(company)), 'user_present='+str(bool(user)), 'api_user_key_present='+str(bool(key)), 'password_present='+str(bool(password)), 'company_fingerprint='+hashlib.sha256(company.encode()).hexdigest()[:16], 'sync_company_config_present='+str(bool(sync.get(names[0]))), 'sync_company_matches='+str(bool(company and sync.get(names[0])==company)), 'sync_user_matches='+str(bool(user and sync.get(names[1])==user)), 'sync_credential_matches='+str(bool((key or password) and (sync.get(names[2]) or sync.get(names[3]))==(key or password))))
+            if not (company and user and (key or password)):
+                print('VENDOR_PROBE_STOP missing_credentials'); sys.exit(0)
+            class NoRedirect(urllib.request.HTTPRedirectHandler):
+                def redirect_request(self,*args,**kwargs): return None
+            opener=urllib.request.build_opener(NoRedirect())
+            known={'too many requests':'too_many_requests_exact','too many failed login attempts. please try again later.':'too_many_failed_logins_exact','access denied':'access_denied_exact','invalid request':'invalid_request_exact','invalid company':'invalid_company_exact','method not found':'method_not_found_exact','invalid token':'invalid_token_exact'}
+            def call(host, path, method, params, headers=None):
+                req=urllib.request.Request('https://'+host+path,data=json.dumps({'jsonrpc':'2.0','method':method,'params':params,'id':1}).encode(),headers={'Content-Type':'application/json',**(headers or {})})
                 start=time.monotonic()
                 try:
-                    with urllib.request.urlopen(url,timeout=27) as response:
-                        result=json.load(response)
-                        print('LIVE',base,path,'HTTP=200','elapsed=%.2f'%(time.monotonic()-start),'groups',len(result.get('days',[])),'slot_count',sum(len(g.get('slots',[])) for g in result.get('days',[])))
-                        return result
+                    with opener.open(req,timeout=10) as res:
+                        status=res.status; heads=res.headers; body=json.load(res)
                 except urllib.error.HTTPError as ex:
-                    try: error=json.load(ex).get('error')
-                    except Exception: error=None
-                    if error not in ('source_availability_unavailable','invalid_day_range','unauthorized','authentication_required','not_available','service_not_found','staff_not_found'): error='other'
-                    print('LIVE',base,path,'HTTP='+str(ex.code),'error='+error,'elapsed=%.2f'%(time.monotonic()-start))
-                except Exception as ex:
-                    print('LIVE_TRANSPORT',base,path,type(ex).__name__,'elapsed=%.2f'%(time.monotonic()-start))
-                return None
-            services=read(book,'/api/services/')
-            service=next(item for item in services['services'] if item['name']=='Ästhetische Erstberatung')
-            staff=next(item for item in read(book,'/api/staff/',{'service_id':service['id']})['staff'] if 'Ariane' in item['name'])
-            params={'service_id':service['id'],'staff_id':staff['id'],'days':7}
-            day=datetime.now(ZoneInfo('Europe/Berlin')).date().isoformat()
-            public=read(book,'/api/availability/overview/',params)
-            mobile=read(app,'/api/mobile/slots/',{**params,'day':day})
-            if public is not None and mobile is not None:
-                print('PUBLIC_APP_RANGE_PARITY', {g['date']:{s['starts_at'] for s in g['slots']} for g in public['days']}=={g['date']:set(g['slots']) for g in mobile['days'] if g['slots']})
+                    status=ex.code; heads=ex.headers
+                    try: body=json.load(ex)
+                    except Exception: body={}
+                except Exception as exc:
+                    print('VENDOR',host,method,'transport='+type(exc).__name__,'elapsed=%.2f'%(time.monotonic()-start)); return None
+                if not isinstance(body,dict): body={}
+                err=body.get('error') or {}
+                if not isinstance(err,dict): err={}
+                message=str(err.get('message','')).strip().casefold()
+                detail=str(err.get('data','')).casefold()
+                words=('too many','failed login','rate limit','daily','monthly','quota','subscription','permission','invalid','expired','disabled','blocked','api key','token','limit exceeded','per minute','per hour','per day','not trusted','ip address','two-factor','2fa','wrong server','company not found','access denied','not allowed')
+                categories=','.join(x for x in words if x in message+' '+detail) or 'none'
+                code=err.get('code'); code=code if isinstance(code,int) else 'none'
+                request_ids=[]
+                for h in ('X-Request-ID','X-Correlation-ID','CF-Ray'):
+                    value=heads.get(h,'')
+                    if re.fullmatch(r'[A-Za-z0-9._-]{1,100}',value): request_ids.append(h+'='+value)
+                retry=heads.get('Retry-After','')
+                print('VENDOR',host,method,'http='+str(status),'rpc_code='+str(code),'exact_message='+known.get(message,'not_allowlisted' if message else 'none'),'categories='+categories,'retry_after='+ (retry if retry.isdigit() else 'not_numeric_or_absent'),'elapsed=%.2f'%(time.monotonic()-start),*request_ids)
+                if status != 200 or err: return None
+                return body.get('result')
+            global_host='user-api.simplybook.me'
+            discovered=call(global_host,'/login','getServiceUrl',[company])
+            allowed={'user-api.simplybook.me','user-api.simplybook.it','user-api.simplybook.asia','user-api.simplybook.us'}
+            if isinstance(discovered,str):
+                url=urllib.parse.urlsplit(discovered)
+                host=url.hostname
+                if url.scheme=='https' and host in allowed and not url.username and not url.password and url.port in (None,443):
+                    print('DISCOVERY_HOST='+host,'MATCHES_CONFIGURED='+str(host==global_host))
+                else:
+                    print('DISCOVERY_UNRECOGNIZED_HOST_OR_URL; no credentials sent'); sys.exit(0)
             else:
-                print('BOOKING_RECOVERY_NOT_VERIFIED')
+                print('DISCOVERY_UNAVAILABLE; using documented configured host for one read')
+                host=global_host
+            token=call(host,'/login','getUserToken',[company,user,key or password])
+            print('AUTHENTICATION_OK',isinstance(token,str) and bool(token))
+            if not isinstance(token,str) or not token: sys.exit(0)
+            headers={'X-Company-Login':company,'X-User-Token':token}
+            info=call(host,'/admin','getCompanyInfo',[],headers)
+            if not isinstance(info,dict): sys.exit(0)
+            print('COMPANY_READ_OK', 'company_login_matches='+str(str(info.get('login','')).casefold()==company.casefold()), 'timezone_matches_clinic='+str(str(info.get('timezone','')).replace(' ','/').casefold()=='europe/berlin'))
+            day=datetime.now(ZoneInfo('Europe/Berlin')).date().isoformat()
+            matrix=call(host,'/admin','getStartTimeMatrix',[day,day,8,2,1],headers)
+            if not isinstance(matrix,dict): sys.exit(0)
+            print('MATRIX_SHAPE_OK',True,'date_count',len(matrix),'slot_count',sum(len(v) for v in matrix.values() if isinstance(v,list)))
+            reserved=call(host,'/admin','getReservedTimeIntervals',[day,day,8,2,1],headers)
+            print('RESERVED_SHAPE_OK',isinstance(reserved,dict))
             PY
-            journalctl -u aesthetic-book --since '1 minute ago' --no-pager -o cat | python3 -c 'import sys,re,collections; pat=re.compile(r"SimplyBook outbound method=([A-Za-z]+) code=(-?\d+|unknown) categories=([a-z, ]+)"); print("RECENT_VENDOR_ERRORS_AFTER_PROBE",dict(collections.Counter(m.groups() for l in sys.stdin if (m:=pat.search(l)))))'
