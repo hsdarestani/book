@@ -25,8 +25,8 @@ jobs:
           script: |
             set -euo pipefail
             app=/opt/aesthetic-book/app
-            target=3341ed9e73ef884f6c815a8b048eda32ea28ad6b
-            base=2dcb201b9b84a329f4dcadce99a4cbea4de0128c
+            target=a19e7b97acb0edb09812d15072dade8d8a3c797e
+            base=3341ed9e73ef884f6c815a8b048eda32ea28ad6b
             lock=/opt/aesthetic-book/remediation-rollbacks
             install -d -m 0700 "$lock"
             exec 9>"$lock/release.lock"
@@ -34,8 +34,10 @@ jobs:
             old=$(git -C "$app" rev-parse HEAD)
             old_branch=$(git -C "$app" symbolic-ref --quiet --short HEAD || true)
             test "$old" = "$base" || { echo 'Unexpected live revision; no release applied.'; exit 1; }
-            test -z "$(git -C "$app" status --porcelain -- booking/mobile_api.py booking/services.py booking/simplybook_outbound.py)" || { echo 'Booking source has live modifications; no release applied.'; exit 1; }
-            test "$(git -C "$app" hash-object "$app/booking/mobile_api.py")" = b2cd86d4cb8889d5d3af660f037af6db5292ace2
+            test -z "$(git -C "$app" status --porcelain -- booking/api.py booking/mobile_api.py booking/services.py booking/simplybook_outbound.py booking/mobile_availability_cache.py)" || { echo 'Booking source has live modifications; no release applied.'; exit 1; }
+            test "$(git -C "$app" hash-object "$app/booking/mobile_api.py")" = dae0e40f66e2fc37420f346673d7c1c6038ddc56
+            test "$(git -C "$app" hash-object "$app/booking/api.py")" = 38aa293d8f63ed37f808d861fa7d662ee3f1b368
+            test "$(git -C "$app" hash-object "$app/booking/mobile_availability_cache.py")" = dddd1f3993af362a004be3469c2a323509568af0
             test "$(git -C "$app" hash-object "$app/booking/services.py")" = 3f848f641d2be8688ff0afb42a09827dce390bf9
             test "$(git -C "$app" hash-object "$app/booking/simplybook_outbound.py")" = 13075a3106a2332ccd670cf11df9f9fcb9e85d57
             dirty_fingerprint() {
@@ -44,8 +46,9 @@ jobs:
             dirty_before=$(dirty_fingerprint)
             git -C "$app" fetch --no-tags origin "$target" "$base"
             git -C "$app" merge-base --is-ancestor "$old" "$target"
-            test "$(git -C "$app" diff --name-only "$old" "$target")" = "$(printf '%s\n' booking/mobile_api.py booking/mobile_availability_cache.py)" || { echo 'Unexpected deployment scope; no release applied.'; exit 1; }
-            test "$(git -C "$app" rev-parse "$target:booking/mobile_api.py")" = dae0e40f66e2fc37420f346673d7c1c6038ddc56
+            test "$(git -C "$app" diff --name-only "$old" "$target")" = "$(printf '%s\n' booking/api.py booking/mobile_availability_cache.py)" || { echo 'Unexpected deployment scope; no release applied.'; exit 1; }
+            test "$(git -C "$app" rev-parse "$target:booking/api.py")" = 3fbffda8dcfd2c7343237e5dbe1ab6773442ee17
+            test "$(git -C "$app" rev-parse "$target:booking/mobile_availability_cache.py")" = 2fb20c67e232e9f6b641847c40e217f8af30fc37
             health() {
               for i in $(seq 1 12); do
                 if systemctl is-active --quiet aesthetic-book && curl -fsS --max-time 5 https://book.a-esthetic.de/api/health/ >/dev/null; then return 0; fi
@@ -54,7 +57,7 @@ jobs:
               return 1
             }
             health
-            git -C "$app" show "$target:booking/mobile_api.py" | /opt/aesthetic-book/venv/bin/python -c 'import sys; compile(sys.stdin.read(), "mobile_api.py", "exec")'
+            for file in booking/api.py booking/mobile_availability_cache.py; do git -C "$app" show "$target:$file" | /opt/aesthetic-book/venv/bin/python -c 'import sys; compile(sys.stdin.read(), "availability.py", "exec")'; done
             cutover=0
             rollback() {
               rc=$?
@@ -87,20 +90,27 @@ jobs:
             service = next(item for item in services if item['name'] == 'Ästhetische Erstberatung')
             staff = read('/api/staff/', {'service_id': service['id']})['staff']
             member = next(item for item in staff if 'Ariane' in item['name'])
-            params = {'service_id': service['id'], 'staff_id': member['id'], 'day': datetime.now(ZoneInfo('Europe/Berlin')).date().isoformat(), 'days': 91}
-            start = time.monotonic()
-            try:
-                result = read('/api/mobile/slots/', params, timeout=27)
-            except urllib.error.HTTPError as error:
-                if error.code != 503 or json.load(error).get('error') != 'source_availability_unavailable':
-                    raise
-                print('BOOK_PROVIDER_STILL_LIMITED; protective backend retained')
-                result = None
-            elapsed = time.monotonic() - start
-            if result is not None:
-                assert elapsed < 28 and result['ok'] and result['range_days'] == 91 and len(result['days']) == 91
-                assert all(isinstance(item['slots'], list) for item in result['days'])
-                print('BOOK_RANGE_91_LIVE_OK elapsed_seconds=%.2f' % elapsed)
+            params = {'service_id': service['id'], 'staff_id': member['id']}
+            day = datetime.now(ZoneInfo('Europe/Berlin')).date().isoformat()
+            def probe(path, query):
+                start = time.monotonic()
+                try:
+                    result = read(path, query, timeout=27)
+                except urllib.error.HTTPError as error:
+                    if error.code != 503 or json.load(error).get('error') != 'source_availability_unavailable':
+                        raise
+                    print('BOOK_AVAILABILITY_UNAVAILABLE',path,'elapsed=%.2f'%(time.monotonic()-start))
+                    return None
+                print('BOOK_AVAILABILITY_200',path,'elapsed=%.2f'%(time.monotonic()-start),'groups',len(result.get('days',[])),'slot_count',sum(len(g.get('slots',[])) for g in result.get('days',[])))
+                assert result['ok'] and result['range_days']==7
+                return result
+            public = probe('/api/availability/overview/', {**params,'days':7})
+            mobile = probe('/api/mobile/slots/', {**params,'day':day,'days':7})
+            if public is None or mobile is None:
+                print('BOOK_PROVIDER_RESTRICTION_REMAINS; protective backend retained; booking recovery NOT verified')
+            else:
+                assert {g['date']:{s['starts_at'] for s in g['slots']} for g in public['days']} == {g['date']:set(g['slots']) for g in mobile['days'] if g['slots']}
+                print('BOOK_PUBLIC_MOBILE_PARITY_VERIFIED')
             PY
             test "$(git -C "$app" rev-parse HEAD)" = "$target"
             test "$(dirty_fingerprint)" = "$dirty_before"
