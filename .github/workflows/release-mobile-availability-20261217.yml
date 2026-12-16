@@ -41,10 +41,10 @@ jobs:
             test "$(git -C "$app" hash-object "$app/booking/services.py")" = 3f848f641d2be8688ff0afb42a09827dce390bf9
             test "$(git -C "$app" hash-object "$app/booking/simplybook_outbound.py")" = 13075a3106a2332ccd670cf11df9f9fcb9e85d57
             dirty_fingerprint() {
-              { git -C "$app" diff --binary; git -C "$app" diff --cached --binary; git -C "$app" status --porcelain --untracked-files=no; } | sha256sum
+              { git -C "$app" diff --full-index --binary --no-ext-diff; git -C "$app" diff --cached --full-index --binary --no-ext-diff; git -C "$app" status --porcelain --untracked-files=no; } | sha256sum
             }
-            dirty_before=$(dirty_fingerprint)
             git -C "$app" fetch --no-tags origin "$target" "$base"
+            dirty_before=$(dirty_fingerprint)
             git -C "$app" merge-base --is-ancestor "$old" "$target"
             test "$(git -C "$app" diff --name-only "$old" "$target")" = "$(printf '%s\n' booking/api.py booking/mobile_availability_cache.py)" || { echo 'Unexpected deployment scope; no release applied.'; exit 1; }
             test "$(git -C "$app" rev-parse "$target:booking/api.py")" = 3fbffda8dcfd2c7343237e5dbe1ab6773442ee17
