@@ -25,7 +25,7 @@ jobs:
           script: |
             set -euo pipefail
             app=/opt/aesthetic-book/app
-            target=04630fc739e0570bd9c1f3305b3f6a0d47be2f6e
+            target=35d865b414bb33d20b17e2db8d7f5b0f18b00eaf
             base=2dcb201b9b84a329f4dcadce99a4cbea4de0128c
             lock=/opt/aesthetic-book/remediation-rollbacks
             install -d -m 0700 "$lock"
@@ -45,7 +45,7 @@ jobs:
             git -C "$app" fetch --no-tags origin "$target" "$base"
             git -C "$app" merge-base --is-ancestor "$old" "$target"
             test "$(git -C "$app" diff --name-only "$old" "$target")" = booking/mobile_api.py || { echo 'Unexpected deployment scope; no release applied.'; exit 1; }
-            test "$(git -C "$app" rev-parse "$target:booking/mobile_api.py")" = 7a9c31d1eec3605d774bd19e0733cf283e06e18a
+            test "$(git -C "$app" rev-parse "$target:booking/mobile_api.py")" = c6cd552f61ec1a1a3a7101074a667f44eb9a9df2
             health() {
               for i in $(seq 1 12); do
                 if systemctl is-active --quiet aesthetic-book && curl -fsS --max-time 5 https://book.a-esthetic.de/api/health/ >/dev/null; then return 0; fi
