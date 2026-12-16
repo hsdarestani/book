@@ -19,12 +19,13 @@ from .clinical_time import add_elapsed, clinic_localdate, parse_appointment_star
 from .emails import send_booking_emails
 from .customer_identity import normalize_name, normalize_phone, resolve_app_booking_identity
 from .models import Appointment, Customer, Service, StaffMember
-from .notifications import notify_booking_created, notify_customer_cancelled, notify_customer_rescheduled
+from .notifications import notify_booking_created, notify_customer_cancelled, notify_customer_rescheduled, notify_admin_pending_created
 from .demo_booking_guard import is_blocked_demo_customer, blocked_demo_response, log_blocked_demo_booking
 from .package_bridge import sync_package
 from .services import BOOKING_HORIZON_DAYS, LEAD_TIME, available_slots, booking_source_availability, create_appointment, source_day
 from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS, integrated, patient_booking_answers, public_availability_enabled
 from .mobile_availability_cache import cached_source_window
+from .availability_outage import synchronized_days, booking_request_availability
 from .simplybook_writeback import change_locked, source_editable, source_id
 
 CHANGE_DEADLINE_HOURS = max(1, int(getattr(settings, 'BOOKING_CHANGE_DEADLINE_HOURS', 24)))
@@ -214,6 +215,8 @@ def mobile_slots(request):
     dates = [day + timedelta(days=offset) for offset in range(days)]
     slots_by_day = {date: set() for date in dates}
     provider_available = False
+    fallback_dates = set()
+    unknown_dates = set()
     for member in staff:
         try:
             # SimplyBook rejects oversized windows. Match the proven public
@@ -230,10 +233,18 @@ def mobile_slots(request):
                     start = today + timedelta(days=offset)
                     finish = min(horizon, start + timedelta(days=29))
                     window = [date for date in dates if start <= date <= finish]
-                    source = cached_source_window(
-                        service, member, start, finish, fetch=booking_source_availability,
-                    )
-                    sources.append((window, source))
+                    try:
+                        source = cached_source_window(service, member, start, finish, fetch=booking_source_availability)
+                        sources.append((window, source))
+                    except SOURCE_AVAILABILITY_ERRORS:
+                        if exclude_id:
+                            raise  # rescheduling still requires live remote availability
+                        known = synchronized_days(service, member, start, finish)
+                        known_window = [date for date in window if date in known]
+                        fallback_dates.update(known_window)
+                        unknown_dates.update(date for date in window if date not in known)
+                        if known_window:
+                            sources.append((known_window, None))
             elif range_requested:
                 for offset in range(0, days, 30):
                     start = dates[offset]
@@ -244,7 +255,7 @@ def mobile_slots(request):
                 sources.append((dates, booking_source_availability(service, member, day)))
         except SOURCE_AVAILABILITY_ERRORS:
             continue
-        provider_available = True
+        provider_available = provider_available or bool(sources)
         for window, source in sources:
             for date in window:
                 slots_by_day[date].update(available_slots(
@@ -258,14 +269,18 @@ def mobile_slots(request):
             'ok': True,
             'service_id': service.pk,
             'range_days': days,
-            'days': [{'date': date.isoformat(), 'slots': [slot.isoformat() for slot in sorted(slots_by_day[date])]}
-                     for date in dates],
+            'days': [{'date': date.isoformat(), 'slots': [slot.isoformat() for slot in sorted(slots_by_day[date])],
+                      'source_availability_pending': date in fallback_dates} for date in dates],
+            'source_availability_pending': bool(fallback_dates),
+            'availability_partial': bool(unknown_dates),
             'source_answers_required': False,
         })
     return JsonResponse({
         'ok': True,
         'service_id': service.pk,
         'day': day.isoformat(),
+        'source_availability_pending': day in fallback_dates,
+        'availability_partial': day in unknown_dates,
         'slots': [item.isoformat() for item in sorted(slots_by_day[day])],
         'source_answers_required': False,
     })
@@ -366,15 +381,16 @@ def mobile_booking(request):
         day = clinic_localdate(starts_at)
         staff = None
         availability = None
+        pending = False
         source_unavailable = False
         for candidate in _eligible_staff(service, data.get('staff_id')):
             try:
-                candidate_slots = source_day(booking_source_availability(service, candidate, day), day)
+                candidate_slots, candidate_pending = booking_request_availability(service, candidate, day, fetch=booking_source_availability)
             except SOURCE_AVAILABILITY_ERRORS:
                 source_unavailable = True
                 continue
             if starts_at in available_slots(service, candidate, day, source_availability=candidate_slots):
-                staff, availability = candidate, candidate_slots
+                staff, availability, pending = candidate, candidate_slots, candidate_pending
                 break
         if not staff and source_unavailable:
             return _error('source_availability_unavailable', 'Die Terminverfügbarkeit kann gerade nicht geprüft werden.', 503)
@@ -419,6 +435,7 @@ def mobile_booking(request):
                 referral_source=referral,
                 simplybook_sync_state=sync_state,
                 source_availability=availability,
+                require_synchronized_day=pending,
             )
         except (ValueError, ValidationError, IntegrityError):
             # Includes model overlap validation and concurrent unique-key races.
@@ -432,6 +449,8 @@ def mobile_booking(request):
             return _error('time_not_available', 'Diese Zeit ist inzwischen nicht mehr verfügbar.', 409)
 
         if created:
+            if pending:
+                transaction.on_commit(lambda appointment=appointment: notify_admin_pending_created(appointment), robust=True)
             transaction.on_commit(lambda appointment=appointment: _safe_new_booking_notifications(appointment))
         return _booking_result(appointment, created=created, authorization=authorization)
 

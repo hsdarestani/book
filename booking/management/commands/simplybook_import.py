@@ -21,6 +21,13 @@ class RpcError(RuntimeError):
     pass
 
 def rpc(url, method, params, headers=None, timeout=120):
+    # Company-scoped legacy RPC routing. Only the two official, fixed hosts
+    # are eligible; never follow an arbitrary discovery URL with credentials.
+    company = (headers or {}).get('X-Company-Login', '')
+    if method == 'getUserToken' and params:
+        company = params[0]
+    if str(company).strip().lower() == 'aplusesthetic' and url in (LOGIN_URL, ADMIN_URL):
+        url = url.replace('user-api.simplybook.me/', 'user-api.simplybook.it/', 1)
     payload = json.dumps({'jsonrpc':'2.0','method':method,'params':params,'id':1}).encode('utf-8')
     request = urllib.request.Request(url, data=payload, headers={'Content-Type':'application/json', **(headers or {})}, method='POST')
     try:
