@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 from django.db import transaction
 from django.utils import timezone
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_wall_time
-from .models import Appointment, BlockedPeriod, DailyAvailabilityOverride, StaffMember, WorkingHour
+from .models import Appointment, BlockedPeriod, DailyAvailabilityOverride, ExternalSyncState, StaffMember, WorkingHour
 
 LEAD_TIME = timedelta(hours=1)
 BOOKING_HORIZON_DAYS = 90
@@ -93,15 +93,29 @@ def available_slots(service, staff, day, *, step_minutes=15, exclude_appointment
 def create_appointment(*, customer, service, staff, starts_at, message='', idempotency_key=None, source='web',
                        returning_customer=False, referral_source='', marketing_opt_in=True,
                        cancellation_terms_accepted=False, privacy_accepted=False,
-                       returning_customer_answered=False, simplybook_sync_state='', source_availability=None):
+                       returning_customer_answered=False, simplybook_sync_state='', source_availability=None,
+                       require_synchronized_day=False):
     if idempotency_key:
         existing = Appointment.objects.filter(idempotency_key=idempotency_key).first()
         if existing:
+            if (existing.customer_id, existing.service_id, existing.staff_id, existing.starts_at) != (customer.pk, service.pk, staff.pk, starts_at):
+                raise ValueError('idempotency_conflict')
             return existing, False
 
     with transaction.atomic():
         locked_staff = StaffMember.objects.select_for_update().get(pk=staff.pk, active=True)
+        if idempotency_key:
+            existing = Appointment.objects.filter(idempotency_key=idempotency_key).first()
+            if existing:
+                if (existing.customer_id, existing.service_id, existing.staff_id, existing.starts_at) != (customer.pk, service.pk, staff.pk, starts_at):
+                    raise ValueError('idempotency_conflict')
+                return existing, False
         local_day = clinic_localdate(starts_at)
+        if require_synchronized_day and (
+            not ExternalSyncState.objects.filter(source='simplybook', last_success_at__isnull=False).exists()
+            or not DailyAvailabilityOverride.objects.select_for_update().filter(staff=locked_staff, date=local_day).exists()
+        ):
+            raise ValueError('source_snapshot_day_unknown')
         if starts_at not in available_slots(service, locked_staff, local_day, source_availability=source_availability):
             raise ValueError('time_not_available')
         appointment = Appointment(
@@ -128,13 +142,14 @@ def create_appointment(*, customer, service, staff, starts_at, message='', idemp
     return appointment, True
 
 
-def booking_source_availability(service, staff, day, end_day=None):
+def booking_source_availability(service, staff, day, end_day=None, *, read_only=False):
     """Fetch the vendor grid only for the active SimplyBook integration."""
-    from .simplybook_outbound import SERVICE_MAP, integrated, public_availability_enabled, session, source_slots
+    from .simplybook_outbound import SERVICE_MAP, integrated, public_availability_enabled, session, availability_read_session, source_slots
 
     if not public_availability_enabled() or not integrated(service, staff):
         return None
-    return source_slots(session(), SERVICE_MAP[service.slug][0], day.isoformat(), (end_day or day).isoformat())
+    call = availability_read_session() if read_only else session()
+    return source_slots(call, SERVICE_MAP[service.slug][0], day.isoformat(), (end_day or day).isoformat())
 
 
 def source_day(booked, day):

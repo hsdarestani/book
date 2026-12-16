@@ -31,9 +31,9 @@ def push_summaries(request):
         except (ValueError, UnicodeDecodeError):
             return JsonResponse({"ok": False}, status=400)
     remote = Request(UPSTREAM, method=request.method, data=body, headers={
-        "Authorization": authorization, "Accept": "application/json",
-        "Content-Type": "application/json",
+        "Accept": "application/json", "Content-Type": "application/json",
     })
+    remote.add_unredirected_header("Authorization", authorization)
     try:
         with urlopen(remote, timeout=8) as result:
             data = json.loads(result.read().decode("utf-8"))

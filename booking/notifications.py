@@ -9,7 +9,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from .clinical_time import clinic_localtime
-from .emails import send_appointment_event_emails
+from .emails import send_admin_appointment_event_email, send_appointment_event_emails
 
 
 logger = logging.getLogger(__name__)
@@ -155,6 +155,32 @@ def notify_customer_rescheduled(appointment):
         body=f"{appointment.customer.full_name} · {local:%d.%m.%Y %H:%M}",
     )
     return {"customer": customer, "admin": admin, "doctor": doctor}
+
+
+def _notify_admin_action(appointment, *, event, title, email_event):
+    # Keep the system lock-screen alert free of patient names and treatments.
+    local = _local_start(appointment)
+    result = _push(
+        appointment, target="admin", event=event, title=title,
+        body=f"Termin am {local:%d.%m.%Y} um {local:%H:%M}. Details in der App.",
+    )
+    try:
+        send_admin_appointment_event_email(appointment, email_event)
+    except Exception:
+        logger.exception("Admin-Termin-E-Mail konnte nicht versendet werden: %s", email_event)
+    return result
+
+
+def notify_admin_pending_created(appointment):
+    return _notify_admin_action(appointment, event='admin_created', title='Neue Terminanfrage', email_event='created')
+
+
+def notify_admin_sync_review(appointment):
+    return _notify_admin_action(appointment, event='admin_status_changed', title='SimplyBook-Abgleich prüfen', email_event='status_changed')
+
+
+def notify_admin_confirmed(appointment):
+    return _notify_admin_action(appointment, event='admin_status_changed', title='Termin bestätigt', email_event='status_changed')
 
 
 def notify_admin_created(appointment):

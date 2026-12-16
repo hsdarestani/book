@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -111,6 +112,70 @@ class BookingApiTests(TestCase):
         self.assertEqual(available_slots(self.service, self.staff, timezone.localdate() - timedelta(days=1)), [])
         self.assertEqual(available_slots(self.service, self.staff, timezone.localdate() + timedelta(days=91)), [])
 
+    @patch('booking.mobile_api.booking_source_availability', return_value=None)
+    def test_mobile_slots_range_matches_daily_and_fetches_source_once(self, source_mock):
+        slot = self.future_slot(days=2)
+        day = slot.date()
+        BlockedPeriod.objects.create(staff=self.staff, starts_at=slot,
+                                     ends_at=slot + timedelta(hours=1), reason='Fortbildung')
+        params = {'service_id': self.service.pk, 'staff_id': self.staff.pk, 'day': day.isoformat()}
+        response = self.client.get('/api/mobile/slots/', {**params, 'days': 3})
+        self.assertEqual(response.status_code, 200, response.content)
+        source_mock.assert_called_once_with(self.service, self.staff, day, day + timedelta(days=2))
+        data = response.json()
+        self.assertEqual(data['range_days'], 3)
+        self.assertEqual(len(data['days']), 3)
+        self.assertNotIn(slot.isoformat(), data['days'][0]['slots'])
+        for group in data['days']:
+            daily = self.client.get('/api/mobile/slots/', {**params, 'day': group['date']})
+            self.assertEqual(daily.status_code, 200, daily.content)
+            self.assertEqual(daily.json()['slots'], group['slots'])
+            self.assertNotIn('days', daily.json())
+
+    @patch('booking.mobile_api.booking_source_availability', return_value=None)
+    def test_mobile_slots_range_chunks_vendor_windows(self, source_mock):
+        from .clinical_time import clinic_localdate
+        day = clinic_localdate()
+        response = self.client.get('/api/mobile/slots/', {
+            'service_id': self.service.pk, 'staff_id': self.staff.pk,
+            'day': day.isoformat(), 'days': 91,
+        })
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(len(response.json()['days']), 91)
+        self.assertEqual(source_mock.call_count, 4)
+        self.assertEqual(
+            [(args[2], args[3]) for args, kwargs in source_mock.call_args_list],
+            [(day + timedelta(days=offset), day + timedelta(days=min(offset + 29, 90)))
+             for offset in range(0, 91, 30)],
+        )
+
+    @patch('booking.mobile_api.public_availability_enabled', return_value=True)
+    @patch('booking.mobile_api.integrated', return_value=True)
+    @patch('booking.mobile_api.cached_source_window', return_value=({}, []))
+    def test_legacy_daily_slots_use_same_canonical_window(self, window_mock, integrated_mock, enabled_mock):
+        from .clinical_time import clinic_localdate
+        today = clinic_localdate()
+        for offset in (0, 1, 29):
+            response = self.client.get('/api/mobile/slots/', {
+                'service_id': self.service.pk, 'staff_id': self.staff.pk,
+                'day': (today + timedelta(days=offset)).isoformat(),
+            })
+            self.assertEqual(response.status_code, 200, response.content)
+            self.assertIn('slots', response.json())
+        self.assertEqual(window_mock.call_count, 3)
+        for args, kwargs in window_mock.call_args_list:
+            self.assertEqual(args[2:], (today, today + timedelta(days=29)))
+
+    @patch('booking.mobile_api.booking_source_availability')
+    def test_mobile_slots_range_rejects_out_of_horizon_before_vendor_call(self, source_mock):
+        response = self.client.get('/api/mobile/slots/', {
+            'service_id': self.service.pk, 'staff_id': self.staff.pk,
+            'day': self.future_slot(days=2).date().isoformat(), 'days': 91,
+        })
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertEqual(response.json()['error'], 'invalid_day_range')
+        source_mock.assert_not_called()
+
     def test_mobile_slots_aggregate_staff(self):
         slot = self.future_slot()
         response = self.client.get(f'/api/mobile/slots/?service_id={self.service.pk}&day={slot.date().isoformat()}')
@@ -150,7 +215,13 @@ class BookingApiTests(TestCase):
         self.service = Service.objects.get(slug='aesthetische-erstberatung')
         self.staff.services.add(self.service)
         slot = self.future_slot()
-        with patch('booking.mobile_api.sync_package', return_value={}), patch('booking.mobile_api.send_booking_emails') as email:
+        vendor_slots = ({slot.date().isoformat(): [slot]}, [])
+        with (
+            patch.dict(os.environ, {'SIMPLYBOOK_OUTBOUND_ENABLED': '1', 'SIMPLYBOOK_AVAILABILITY_ENABLED': '1'}),
+            patch('booking.mobile_api.booking_source_availability', return_value=vendor_slots),
+            patch('booking.mobile_api.sync_package', return_value={}),
+            patch('booking.mobile_api.send_booking_emails') as email,
+        ):
             response = self.client.post('/api/mobile/booking/', data=json.dumps({
                 'service_id':self.service.pk,'staff_id':self.staff.pk,'starts_at':slot.isoformat()}),content_type='application/json')
             self.assertEqual(response.status_code,201,response.content)

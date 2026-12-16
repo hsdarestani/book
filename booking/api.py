@@ -1,7 +1,9 @@
+import hashlib
 import json
 from datetime import timedelta
 
-from django.db import transaction
+from django.core.exceptions import ValidationError
+from django.db import IntegrityError, transaction
 from django.http import JsonResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_date
@@ -11,10 +13,12 @@ from .clinical_time import clinic_localdate, parse_appointment_start
 from .emails import send_booking_emails
 from .customer_identity import resolve_patient_identity
 from .models import Customer, Service, StaffMember
-from .notifications import notify_booking_created
+from .notifications import notify_booking_created, notify_admin_pending_created
 from .demo_booking_guard import is_blocked_demo_customer, blocked_demo_response, log_blocked_demo_booking
 from .services import BOOKING_HORIZON_DAYS, available_slots, booking_source_availability, create_appointment, source_day
-from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS, integrated, patient_booking_answers
+from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS, integrated, patient_booking_answers, public_availability_enabled
+from .mobile_availability_cache import cached_source_window
+from .availability_outage import synchronized_days, booking_request_availability
 
 
 def _json(request):
@@ -92,12 +96,24 @@ def availability(request):
     member = StaffMember.objects.filter(pk=staff_id, active=True, services=service).first() if service else None
     if not service or not member:
         return _error('not_available', 'Die gewählte Kombination ist nicht verfügbar.', 404)
+    pending = False
     try:
-        source = booking_source_availability(service, member, day)
+        today = clinic_localdate()
+        if integrated(service, member) and public_availability_enabled() and today <= day <= today + timedelta(days=BOOKING_HORIZON_DAYS):
+            start = today + timedelta(days=((day - today).days // 30) * 30)
+            finish = min(today + timedelta(days=BOOKING_HORIZON_DAYS), start + timedelta(days=29))
+            source = cached_source_window(service, member, start, finish, fetch=booking_source_availability)
+        else:
+            source = booking_source_availability(service, member, day)
     except SOURCE_AVAILABILITY_ERRORS:
-        return _error('source_availability_unavailable', 'Die Terminverfügbarkeit kann gerade nicht geprüft werden.', 503)
+        try:
+            if day not in synchronized_days(service, member, day, day):
+                return _error('source_availability_unavailable', 'Die Terminverfügbarkeit kann gerade nicht geprüft werden.', 503)
+        except SOURCE_AVAILABILITY_ERRORS:
+            return _error('source_availability_unavailable', 'Die Terminverfügbarkeit kann gerade nicht geprüft werden.', 503)
+        source, pending = None, True
     slots = available_slots(service, member, day, source_availability=source_day(source, day))
-    return JsonResponse({'ok': True, 'slots': [
+    return JsonResponse({'ok': True, 'source_availability_pending': pending, 'slots': [
         {'starts_at': slot.isoformat(), 'label': slot.strftime('%H:%M')}
         for slot in slots
     ]})
@@ -119,26 +135,53 @@ def availability_overview(request):
         return _error('not_available', 'Die gewählte Kombination ist nicht verfügbar.', 404)
 
     today = clinic_localdate()
+    fallback_dates = set()
+    unknown_dates = set()
     try:
-        source = booking_source_availability(service, member, today, today + timedelta(days=days - 1))
+        if integrated(service, member) and public_availability_enabled():
+            sources = {}
+            for offset in range(0, days, 30):
+                start = today + timedelta(days=offset)
+                finish = min(today + timedelta(days=BOOKING_HORIZON_DAYS), start + timedelta(days=29))
+                requested = [today + timedelta(days=index) for index in range(offset, min(offset + 30, days))]
+                try:
+                    window = cached_source_window(service, member, start, finish, fetch=booking_source_availability)
+                    sources.update({date: window for date in requested})
+                except SOURCE_AVAILABILITY_ERRORS:
+                    known = synchronized_days(service, member, start, finish)
+                    for date in requested:
+                        if date in known:
+                            sources[date] = None
+                            fallback_dates.add(date)
+                        else:
+                            unknown_dates.add(date)
+        else:
+            source = booking_source_availability(service, member, today, today + timedelta(days=days - 1))
+            sources = {today + timedelta(days=offset): source for offset in range(days)}
     except SOURCE_AVAILABILITY_ERRORS:
+        return _error('source_availability_unavailable', 'Die Terminverfügbarkeit kann gerade nicht geprüft werden.', 503)
+    if not sources:
         return _error('source_availability_unavailable', 'Die Terminverfügbarkeit kann gerade nicht geprüft werden.', 503)
     groups = []
     for offset in range(days):
         day = today + timedelta(days=offset)
-        slots = available_slots(service, member, day, source_availability=source_day(source, day))
+        if day not in sources:
+            continue
+        slots = available_slots(service, member, day, source_availability=source_day(sources[day], day))
         if not slots:
             continue
         groups.append({
             'date': day.isoformat(),
             'weekday': day.strftime('%A'),
             'date_label': day.strftime('%d.%m.%Y'),
+            'source_availability_pending': day in fallback_dates,
             'slots': [
                 {'starts_at': slot.isoformat(), 'label': slot.strftime('%H:%M')}
                 for slot in slots
             ],
         })
-    return JsonResponse({'ok': True, 'days': groups, 'range_days': days})
+    return JsonResponse({'ok': True, 'days': groups, 'range_days': days,
+                         'source_availability_pending': bool(fallback_dates), 'availability_partial': bool(unknown_dates)})
 
 
 @require_POST
@@ -170,10 +213,16 @@ def appointments(request):
         return blocked_demo_response()
 
     idempotency_key = (request.headers.get('Idempotency-Key') or str(data.get('idempotency_key') or '')).strip()[:80] or None
+    if not idempotency_key:
+        digest = hashlib.sha256(f'web|{email}|{service.pk}|{member.pk}|{starts_at.isoformat()}'.encode()).hexdigest()[:60]
+        idempotency_key = f'web-{digest}'
     if idempotency_key:
         from .models import Appointment
         existing = Appointment.objects.select_related('customer', 'service', 'staff').filter(idempotency_key=idempotency_key).first()
         if existing:
+            if (existing.customer.email.casefold() != email.casefold() or existing.service_id != service.pk or
+                    existing.staff_id != member.pk or existing.starts_at != starts_at or existing.status not in ('new', 'confirmed')):
+                return _error('time_not_available', 'Dieser Termin ist inzwischen nicht mehr verfügbar.', 409)
             return JsonResponse({
                 'ok': True,
                 'created': False,
@@ -181,12 +230,13 @@ def appointments(request):
                     'id': str(existing.public_id),
                     'status': existing.status,
                     'status_label': existing.get_status_display(),
+                    'external_confirmation_pending': bool(existing.simplybook_sync_state and not existing.simplybook_booking_id),
                 },
             })
 
     day = clinic_localdate(starts_at)
     try:
-        availability = source_day(booking_source_availability(service, member, day), day)
+        availability, pending = booking_request_availability(service, member, day, fetch=booking_source_availability)
     except SOURCE_AVAILABILITY_ERRORS:
         return _error('source_availability_unavailable', 'Die Terminverfügbarkeit kann gerade nicht geprüft werden.', 503)
     returning = data.get('returning_customer')
@@ -221,14 +271,17 @@ def appointments(request):
                 returning_customer=_as_bool(returning),
                 returning_customer_answered=answered,
                 referral_source=referral,
-                simplybook_sync_state='queued' if availability is not None else '',
+                simplybook_sync_state='queued' if (availability is not None or pending) else '',
                 source_availability=availability,
+                require_synchronized_day=pending,
                 marketing_opt_in=_as_bool(data.get('marketing_opt_in'), default=True),
                 cancellation_terms_accepted=True,
                 privacy_accepted=True,
             )
-        except ValueError:
+        except (ValueError, ValidationError, IntegrityError):
             return _error('time_not_available', 'Dieser Termin ist inzwischen nicht mehr verfügbar.', 409)
+        if created and pending:
+            transaction.on_commit(lambda appointment=appointment: notify_admin_pending_created(appointment), robust=True)
         if created and not appointment.simplybook_sync_state:
             transaction.on_commit(lambda appointment=appointment: send_booking_emails(appointment))
             transaction.on_commit(lambda appointment=appointment: notify_booking_created(appointment))
@@ -241,6 +294,7 @@ def appointments(request):
             'id': str(appointment.public_id),
             'status': appointment.status,
             'status_label': appointment.get_status_display(),
+            'external_confirmation_pending': bool(appointment.simplybook_sync_state and not appointment.simplybook_booking_id),
             'service': appointment.service.name,
             'staff': appointment.staff.display_name,
             'starts_at': appointment.starts_at.isoformat(),
