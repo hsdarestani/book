@@ -21,8 +21,8 @@ try:
 except ImportError:  # local Windows development only
     fcntl = None
 
-GRID_TTL = 20
-RATE_LIMIT_COOLDOWN = 120
+GRID_TTL = 45
+RATE_LIMIT_COOLDOWN = 300
 OTHER_ERROR_COOLDOWN = 15
 LOCK_WAIT = 10
 COOLDOWN_KEY = 'simplybook-read-cooldown-v1'
@@ -105,6 +105,8 @@ def cached_source_window(service, staff, start, finish, *, fetch):
             limited = any(marker in message for marker in ('too many', 'rate limit', 'http 429'))
             cache.set(COOLDOWN_KEY, True, RATE_LIMIT_COOLDOWN if limited else OTHER_ERROR_COOLDOWN)
             raise
-        if result is not None:
-            cache.set(key, result, GRID_TTL)
+        if result is None:
+            # This path is only for integrated services; never synthesize local slots.
+            raise AvailabilityReadBusy('source_availability_missing')
+        cache.set(key, result, GRID_TTL)
         return result
