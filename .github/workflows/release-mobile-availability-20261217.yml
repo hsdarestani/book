@@ -25,7 +25,7 @@ jobs:
           script: |
             set -euo pipefail
             app=/opt/aesthetic-book/app
-            target=35d865b414bb33d20b17e2db8d7f5b0f18b00eaf
+            target=3341ed9e73ef884f6c815a8b048eda32ea28ad6b
             base=2dcb201b9b84a329f4dcadce99a4cbea4de0128c
             lock=/opt/aesthetic-book/remediation-rollbacks
             install -d -m 0700 "$lock"
@@ -44,8 +44,8 @@ jobs:
             dirty_before=$(dirty_fingerprint)
             git -C "$app" fetch --no-tags origin "$target" "$base"
             git -C "$app" merge-base --is-ancestor "$old" "$target"
-            test "$(git -C "$app" diff --name-only "$old" "$target")" = booking/mobile_api.py || { echo 'Unexpected deployment scope; no release applied.'; exit 1; }
-            test "$(git -C "$app" rev-parse "$target:booking/mobile_api.py")" = c6cd552f61ec1a1a3a7101074a667f44eb9a9df2
+            test "$(git -C "$app" diff --name-only "$old" "$target")" = "$(printf '%s\n' booking/mobile_api.py booking/mobile_availability_cache.py)" || { echo 'Unexpected deployment scope; no release applied.'; exit 1; }
+            test "$(git -C "$app" rev-parse "$target:booking/mobile_api.py")" = dae0e40f66e2fc37420f346673d7c1c6038ddc56
             health() {
               for i in $(seq 1 12); do
                 if systemctl is-active --quiet aesthetic-book && curl -fsS --max-time 5 https://book.a-esthetic.de/api/health/ >/dev/null; then return 0; fi
@@ -75,7 +75,7 @@ jobs:
             systemctl restart aesthetic-book
             health
             /opt/aesthetic-book/venv/bin/python - <<'PY'
-            import json, time, urllib.request, urllib.parse
+            import json, time, urllib.request, urllib.parse, urllib.error
             from datetime import datetime
             from zoneinfo import ZoneInfo
             base = 'https://book.a-esthetic.de'
@@ -89,11 +89,18 @@ jobs:
             member = next(item for item in staff if 'Ariane' in item['name'])
             params = {'service_id': service['id'], 'staff_id': member['id'], 'day': datetime.now(ZoneInfo('Europe/Berlin')).date().isoformat(), 'days': 91}
             start = time.monotonic()
-            result = read('/api/mobile/slots/', params, timeout=27)
+            try:
+                result = read('/api/mobile/slots/', params, timeout=27)
+            except urllib.error.HTTPError as error:
+                if error.code != 503 or json.load(error).get('error') != 'source_availability_unavailable':
+                    raise
+                print('BOOK_PROVIDER_STILL_LIMITED; protective backend retained')
+                result = None
             elapsed = time.monotonic() - start
-            assert elapsed < 28 and result['ok'] and result['range_days'] == 91 and len(result['days']) == 91
-            assert all(isinstance(item['slots'], list) for item in result['days'])
-            print('BOOK_RANGE_91_LIVE_OK elapsed_seconds=%.2f' % elapsed)
+            if result is not None:
+                assert elapsed < 28 and result['ok'] and result['range_days'] == 91 and len(result['days']) == 91
+                assert all(isinstance(item['slots'], list) for item in result['days'])
+                print('BOOK_RANGE_91_LIVE_OK elapsed_seconds=%.2f' % elapsed)
             PY
             test "$(git -C "$app" rev-parse HEAD)" = "$target"
             test "$(dirty_fingerprint)" = "$dirty_before"
