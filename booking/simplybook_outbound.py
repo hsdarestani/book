@@ -8,6 +8,8 @@ import os
 import logging
 import re
 import shlex
+import threading
+import time
 from pathlib import Path
 from datetime import UTC, timedelta
 from django.db import models, transaction
@@ -60,17 +62,17 @@ def _source_credentials():
     return company, user, key or password
 
 
-def session():
+def session(*, read_only=False):
     company, user, credential = _source_credentials()
     if not all((company,user,credential)):
         raise SyncConflict('missing_credentials')
-    token = rpc(LOGIN_URL,'getUserToken',[company,user,credential],timeout=20)
+    token = rpc(LOGIN_URL,'getUserToken',[company,user,credential],timeout=6 if read_only else 20)
     if not token:
         raise SyncConflict('empty_token')
     headers = {'X-Company-Login':company,'X-User-Token':token}
     def call(method, params):
         try:
-            return rpc(ADMIN_URL,method,params,headers=headers,timeout=25)
+            return rpc(ADMIN_URL,method,params,headers=headers,timeout=6 if read_only else 25)
         except Exception as exc:
             # Source errors can contain patient identifiers; log only the method,
             # numeric error code and a finite vocabulary of diagnostic categories.
@@ -80,6 +82,52 @@ def session():
             logger.warning('SimplyBook outbound method=%s code=%s categories=%s', method, code.group(1) if code else 'unknown', ','.join(categories) or 'other')
             raise
     return call
+
+# Only source availability reads may reuse a short-lived authenticated call.
+# Keep the token exclusively in process memory; writes continue to use session().
+_READ_SESSION_TTL = 180
+_read_session_lock = threading.Lock()
+_read_session_entry = None
+
+
+def availability_read_session():
+    deadline = time.monotonic() + 18
+
+    def get_call(invalidate=None):
+        global _read_session_entry
+        with _read_session_lock:
+            if invalidate is not None and _read_session_entry and _read_session_entry[1] is invalidate:
+                _read_session_entry = None
+            if _read_session_entry and time.monotonic() < _read_session_entry[0]:
+                return _read_session_entry[1]
+            call = session(read_only=True)
+            _read_session_entry = (time.monotonic() + _READ_SESSION_TTL, call)
+            return call
+
+    current = get_call()
+    refreshed = False
+
+    def read(method, params):
+        nonlocal current, refreshed
+        if method not in ('getStartTimeMatrix', 'getReservedTimeIntervals'):
+            raise SyncConflict('unsupported_read_session_method')
+        if time.monotonic() > deadline - 6:
+            raise SyncConflict('source_read_deadline')
+        try:
+            return current(method, params)
+        except RpcError as exc:
+            message = str(exc).casefold()
+            invalid_token = any(marker in message for marker in ('invalid token', 'invalid user token', 'token expired', 'expired token', 'invalid x-user-token'))
+            limited = any(marker in message for marker in ('too many', 'rate limit', 'http 429'))
+            if limited or not invalid_token or refreshed or time.monotonic() > deadline - 12:
+                # A rate-limit or uncertain failure must never trigger reauthentication.
+                raise
+            refreshed = True
+            current = get_call(invalidate=current)
+            return current(method, params)
+
+    return read
+
 
 def _dt(value):
     parsed = parse_appointment_start(value)

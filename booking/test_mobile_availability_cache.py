@@ -26,7 +26,7 @@ class AvailabilityCacheTests(SimpleTestCase):
         for _ in range(5):
             self.assertEqual(cached_source_window(self.service, self.staff, self.day, self.end, fetch=fetch),
                              ({'2026-12-17': []}, []))
-        fetch.assert_called_once_with(self.service, self.staff, self.day, self.end)
+        fetch.assert_called_once_with(self.service, self.staff, self.day, self.end, read_only=True)
 
     def test_provider_error_cooldown_does_not_repeat_remote_calls(self):
         fetch = Mock(side_effect=ValueError('too many requests'))
@@ -35,3 +35,41 @@ class AvailabilityCacheTests(SimpleTestCase):
         with self.assertRaises(AvailabilityReadBusy):
             cached_source_window(self.service, self.staff, self.end, self.end, fetch=fetch)
         fetch.assert_called_once()
+
+    def test_integrated_cache_never_returns_unverified_local_fallback(self):
+        fetch = Mock(return_value=None)
+        with self.assertRaises(AvailabilityReadBusy):
+            cached_source_window(self.service, self.staff, self.day, self.end, fetch=fetch)
+
+
+class AvailabilityReadSessionTests(SimpleTestCase):
+    def setUp(self):
+        self.entry = patch('booking.simplybook_outbound._read_session_entry', None)
+        self.entry.start()
+        self.addCleanup(self.entry.stop)
+
+    @patch('booking.simplybook_outbound.session')
+    def test_read_session_reuses_login_and_does_not_retry_rate_limit(self, login):
+        from .simplybook_outbound import availability_read_session, RpcError
+        call = Mock(return_value={})
+        login.return_value = call
+        first = availability_read_session()
+        second = availability_read_session()
+        first('getStartTimeMatrix', [])
+        second('getReservedTimeIntervals', [])
+        login.assert_called_once_with(read_only=True)
+        call.side_effect = RpcError('RPC getStartTimeMatrix failed: -32600 too many requests')
+        with self.assertRaises(RpcError):
+            second('getStartTimeMatrix', [])
+        login.assert_called_once_with(read_only=True)
+
+    @patch('booking.simplybook_outbound.session')
+    def test_expired_read_token_refreshes_at_most_once(self, login):
+        from .simplybook_outbound import availability_read_session, RpcError
+        old = Mock(side_effect=RpcError('invalid user token'))
+        new = Mock(return_value={})
+        login.side_effect = [old, new]
+        read = availability_read_session()
+        self.assertEqual(read('getStartTimeMatrix', []), {})
+        self.assertEqual(read('getReservedTimeIntervals', []), {})
+        self.assertEqual(login.call_count, 2)
