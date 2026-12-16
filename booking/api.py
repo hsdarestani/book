@@ -15,7 +15,8 @@ from .models import Customer, Service, StaffMember
 from .notifications import notify_booking_created
 from .demo_booking_guard import is_blocked_demo_customer, blocked_demo_response, log_blocked_demo_booking
 from .services import BOOKING_HORIZON_DAYS, available_slots, booking_source_availability, create_appointment, source_day
-from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS, integrated, patient_booking_answers
+from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS, integrated, patient_booking_answers, public_availability_enabled
+from .mobile_availability_cache import cached_source_window
 
 
 def _json(request):
@@ -94,7 +95,13 @@ def availability(request):
     if not service or not member:
         return _error('not_available', 'Die gewählte Kombination ist nicht verfügbar.', 404)
     try:
-        source = booking_source_availability(service, member, day)
+        today = clinic_localdate()
+        if integrated(service, member) and public_availability_enabled():
+            start = today + timedelta(days=((day - today).days // 30) * 30)
+            finish = min(today + timedelta(days=BOOKING_HORIZON_DAYS), start + timedelta(days=29))
+            source = cached_source_window(service, member, start, finish, fetch=booking_source_availability)
+        else:
+            source = booking_source_availability(service, member, day)
     except SOURCE_AVAILABILITY_ERRORS:
         return _error('source_availability_unavailable', 'Die Terminverfügbarkeit kann gerade nicht geprüft werden.', 503)
     slots = available_slots(service, member, day, source_availability=source_day(source, day))
@@ -121,13 +128,23 @@ def availability_overview(request):
 
     today = clinic_localdate()
     try:
-        source = booking_source_availability(service, member, today, today + timedelta(days=days - 1))
+        if integrated(service, member) and public_availability_enabled():
+            sources = {}
+            for offset in range(0, days, 30):
+                start = today + timedelta(days=offset)
+                finish = min(today + timedelta(days=BOOKING_HORIZON_DAYS), start + timedelta(days=29))
+                window = cached_source_window(service, member, start, finish, fetch=booking_source_availability)
+                for index in range(offset, min(offset + 30, days)):
+                    sources[today + timedelta(days=index)] = window
+        else:
+            source = booking_source_availability(service, member, today, today + timedelta(days=days - 1))
+            sources = {today + timedelta(days=offset): source for offset in range(days)}
     except SOURCE_AVAILABILITY_ERRORS:
         return _error('source_availability_unavailable', 'Die Terminverfügbarkeit kann gerade nicht geprüft werden.', 503)
     groups = []
     for offset in range(days):
         day = today + timedelta(days=offset)
-        slots = available_slots(service, member, day, source_availability=source_day(source, day))
+        slots = available_slots(service, member, day, source_availability=source_day(sources[day], day))
         if not slots:
             continue
         groups.append({
