@@ -1,4 +1,4 @@
-name: Verify local outage fallback readiness without vendor requests
+name: Verify live Book revision and SimplyBook synchronization
 on:
   push:
     branches: [release/mobile-availability-20261217]
@@ -18,6 +18,17 @@ jobs:
           command_timeout: 3m
           script: |
             set -eu
+            revision=$(git -C /opt/aesthetic-book/app rev-parse HEAD)
+            echo "LIVE_BOOK_REVISION=$revision"
+            test "$revision" = 05690bff948a5cc1146b7df23ab0db3cb3803e06
+            for timer in aesthetic-simplybook-sync.timer aesthetic-book-outbound.timer; do
+              systemctl is-active --quiet "$timer"
+              echo "SYNC_TIMER_ACTIVE=$timer"
+            done
+            for unit in aesthetic-simplybook-sync.service aesthetic-book-outbound.service; do
+              result=$(systemctl show "$unit" --property=Result --value)
+              echo "SYNC_SERVICE_RESULT=$unit:$result"
+            done
             pid=$(systemctl show aesthetic-book --property=MainPID --value)
             test "$pid" -gt 1
             /opt/aesthetic-book/venv/bin/python - "$pid" <<'PY'
@@ -42,9 +53,10 @@ jobs:
                 print('DJANGO_INITIALIZED=True')
             except Exception:
                 print('DJANGO_INITIALIZED=False')
-                sys.exit(0)
+                sys.exit(1)
             try:
                 from django.db import connection, transaction
+                from django.utils import timezone
                 from booking.models import ExternalSyncState, StaffMember, DailyAvailabilityOverride, Service
                 from booking.clinical_time import clinic_localdate
                 from booking.services import available_slots
@@ -64,7 +76,11 @@ jobs:
                     service = Service.objects.filter(slug='aesthetische-erstberatung',active=True,bookable=True).first()
                     print('LOCAL_DB_READ_SUCCEEDED=True')
                     print('INTEGRATED_CATALOG_PRESENT='+str(bool(service and staff and integrated(service,staff))))
-                    marker = ExternalSyncState.objects.filter(source='simplybook',last_success_at__isnull=False).exists()
+                    last_success = ExternalSyncState.objects.filter(source='simplybook').values_list('last_success_at', flat=True).first()
+                    marker = last_success is not None
+                    print('SYNC_WITHIN_30_MINUTES='+str(marker and timezone.now()-last_success < timedelta(minutes=30)))
+                    if marker:
+                        print('SYNC_LAST_SUCCESS_UTC='+last_success.isoformat())
                     print('SUCCESSFUL_LOCAL_SYNC_MARKER_PRESENT='+str(marker))
                     if not service or not staff or not marker:
                         print('OUTAGE_SNAPSHOT_READY=False')
@@ -75,4 +91,5 @@ jobs:
                     transaction.set_rollback(True)
             except Exception:
                 print('OUTAGE_SNAPSHOT_CHECK_SUCCEEDED=False')
+                sys.exit(1)
             PY
