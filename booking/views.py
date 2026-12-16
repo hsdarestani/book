@@ -743,6 +743,8 @@ def dashboard(request):
         'doctor_mode': doctor_staff is not None,
         'today_count': appointment_scope.filter(starts_at__date=today).exclude(status='cancelled').count(),
         'new_count': appointment_scope.filter(status='new', starts_at__gte=now).count(),
+        'pending_sync_count': appointment_scope.filter(status='new', simplybook_sync_state__in=['queued','sending']).count(),
+        'sync_review_count': appointment_scope.filter(status='new', simplybook_sync_state__in=['review','blocked']).count(),
         'customer_count': customer_scope.count(),
         'staff_count': staff_qs.count(),
         'staff_members': staff_members,

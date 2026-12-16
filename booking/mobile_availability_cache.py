@@ -25,7 +25,7 @@ GRID_TTL = 45
 RATE_LIMIT_COOLDOWN = 300
 OTHER_ERROR_COOLDOWN = 15
 LOCK_WAIT = 10
-COOLDOWN_KEY = 'simplybook-read-cooldown-v1'
+COOLDOWN_KEY = 'simplybook-read-cooldown-v2'
 _local_lock = threading.Lock()
 _missing = object()
 
@@ -86,7 +86,7 @@ def cached_source_window(service, staff, start, finish, *, fetch):
         'TIMEOUT': GRID_TTL,
         'OPTIONS': {'MAX_ENTRIES': 256, 'CULL_FREQUENCY': 3},
     })
-    key = f'grid-v1:{service.pk}:{service.slug}:{staff.pk}:{start}:{finish}'
+    key = f'grid-v2:{service.pk}:{service.slug}:{staff.pk}:{start}:{finish}'
     found = cache.get(key, _missing)
     if found is not _missing:
         return found
@@ -110,3 +110,19 @@ def cached_source_window(service, staff, start, finish, *, fetch):
             raise AvailabilityReadBusy('source_availability_missing')
         cache.set(key, result, GRID_TTL)
         return result
+
+
+def source_read_cooling_down():
+    cache = FileBasedCache(str(_cache_root()), {'TIMEOUT': GRID_TTL})
+    return bool(cache.get(COOLDOWN_KEY))
+
+
+def note_source_read_failure(error):
+    # Booking submissions do fresh reads, but their failures also protect all
+    # subsequent public and mobile reads. Never cache or log vendor payloads.
+    try:
+        cache = FileBasedCache(str(_cache_root()), {'TIMEOUT': GRID_TTL})
+        limited = any(marker in str(error).casefold() for marker in ('too many', 'rate limit', 'http 429'))
+        cache.set(COOLDOWN_KEY, True, RATE_LIMIT_COOLDOWN if limited else OTHER_ERROR_COOLDOWN)
+    except (OSError, ValueError):
+        pass
