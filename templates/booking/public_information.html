@@ -1,0 +1,32 @@
+{% load static %}
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>A+ Esthetic | Informationen</title>
+  <link rel="stylesheet" href="{% static 'booking/app.css' %}">
+</head>
+<body>
+  <main class="booking-shell">
+    <header class="brandbar">
+      <a class="brand brand-image" href="https://a-esthetic.de/" rel="noreferrer" aria-label="A+ Esthetic Startseite"><img class="brand-logo" src="{% static 'booking/logo.png' %}" alt="A+ Esthetic"></a>
+    </header>
+    <section class="hero">
+      <h1>Willkommen bei A+ Esthetic</h1>
+      <p>Informationen über A+ Esthetic und unseren Standort in Frankfurt.</p>
+      <a class="primary" href="{% url 'booking:booking_wizard' %}" rel="noreferrer">Weiter zur Terminbuchung</a>
+    </section>
+    <section class="booking-card" aria-label="Optionale Reichweitenmessung">
+      <h2>Optionale Werbemessung</h2>
+      <p>Mit Ihrer freiwilligen Zustimmung wird Meta Pixel auf dieser öffentlichen Informationsseite geladen. Dabei können Cookies, technische Kennungen und der Seitenaufruf an Meta übermittelt werden. Die Zustimmung ist nicht erforderlich, um unsere Website zu besuchen.</p>
+      <p>Weitere Informationen: <a href="https://a-esthetic.de/datenschutz/" rel="noreferrer">Datenschutz</a>.</p>
+      <button type="button" class="primary" id="allow-public-pixel">Zustimmen</button>
+      <button type="button" class="back" id="deny-public-pixel">Ablehnen</button>
+      <p id="public-pixel-status" role="status"></p>
+    </section>
+  </main>
+  <script src="{% static 'booking/public-information-pixel.js' %}" defer></script>
+</body>
+</html>
