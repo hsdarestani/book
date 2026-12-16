@@ -1,0 +1,54 @@
+name: Diagnose live SimplyBook availability windows
+on:
+  push:
+    branches: [release/mobile-availability-20261217]
+    paths: ['.github/workflows/check-simplybook-window-20261217.yml']
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 3m
+          script: |
+            set -eu
+            /opt/aesthetic-book/venv/bin/python - <<'PY'
+            import json, time, urllib.request, urllib.parse, urllib.error
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            base = 'https://book.a-esthetic.de'
+            def read(path, query=None, timeout=30):
+                url = base + path + ('?' + urllib.parse.urlencode(query) if query else '')
+                start = time.monotonic()
+                try:
+                    with urllib.request.urlopen(url, timeout=timeout) as response:
+                        data = json.load(response)
+                    print('PROBE', path, 'days', (query or {}).get('days', 1), 'HTTP=200', 'elapsed=%.2f' % (time.monotonic()-start), 'groups', len(data.get('days', [])), 'slots', len(data.get('slots', [])))
+                    return data
+                except urllib.error.HTTPError as error:
+                    try:
+                        code = json.load(error).get('error')
+                    except Exception:
+                        code = 'unparseable'
+                    if code not in {'source_availability_unavailable','invalid_day','invalid_day_range','invalid_request','not_available','staff_not_found','service_not_found'}:
+                        code = 'other'
+                    print('PROBE', path, 'days', (query or {}).get('days', 1), 'HTTP='+str(error.code), 'code='+code, 'elapsed=%.2f' % (time.monotonic()-start))
+                    return {}
+                except (TimeoutError, urllib.error.URLError):
+                    print('PROBE_TRANSPORT_ERROR', path, (query or {}).get('days', 1))
+                    return {}
+            service = next(item for item in read('/api/services/')['services'] if item['name'] == 'Ästhetische Erstberatung')
+            staff = next(item for item in read('/api/staff/', {'service_id': service['id']})['staff'] if 'Ariane' in item['name'])
+            params = {'service_id': service['id'], 'staff_id': staff['id']}
+            day = datetime.now(ZoneInfo('Europe/Berlin')).date().isoformat()
+            read('/api/mobile/slots/', {**params, 'day': day})
+            read('/api/availability/overview/', {**params, 'days': 7})
+            read('/api/availability/overview/', {**params, 'days': 30})
+            PY
+            journalctl -u aesthetic-book --since '30 minutes ago' --no-pager -o cat | python3 -c 'import sys,re,collections; pat=re.compile(r"SimplyBook outbound method=(getStartTimeMatrix|getReservedTimeIntervals) code=(-?\d+|unknown) categories=([a-z, ]+)"); print("SAFE_VENDOR_DIAGNOSTICS",dict(collections.Counter(m.groups() for l in sys.stdin if (m:=pat.search(l)))))'
