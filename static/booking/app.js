@@ -101,7 +101,7 @@
     return data;
   }
 
-  async function loadServices() {
+  async function loadServices({ preselect = false } = {}) {
     const root = $('#services');
     root.innerHTML = '<div class="slot-empty">Behandlungen werden geladen …</div>';
     try {
@@ -125,6 +125,14 @@
         loadStaff();
         go(2);
       }));
+      if (preselect) {
+        const requestedSlug = new URLSearchParams(window.location.search).get('service');
+        const requested = requestedSlug && data.services.find((service) => service.slug === requestedSlug);
+        if (requested) {
+          const button = [...root.querySelectorAll('[data-service]')].find((item) => item.dataset.slug === requested.slug);
+          if (button) button.click();
+        }
+      }
     } catch (e) {
       root.innerHTML = '';
       showError(e.message);
@@ -350,5 +358,5 @@
   });
 
   updateProgress(1);
-  loadServices();
+  loadServices({ preselect: true });
 })();
