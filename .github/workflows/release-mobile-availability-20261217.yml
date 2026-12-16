@@ -25,25 +25,27 @@ jobs:
           script: |
             set -euo pipefail
             app=/opt/aesthetic-book/app
-            target=2acfd32b7f105c9a10df6604b25ae3960ca473f4
-            base=b47287a8c68c053dc8e8f159a6f75a1e68674717
+            target=04630fc739e0570bd9c1f3305b3f6a0d47be2f6e
+            base=2dcb201b9b84a329f4dcadce99a4cbea4de0128c
             lock=/opt/aesthetic-book/remediation-rollbacks
             install -d -m 0700 "$lock"
             exec 9>"$lock/release.lock"
             flock -n 9
             old=$(git -C "$app" rev-parse HEAD)
             old_branch=$(git -C "$app" symbolic-ref --quiet --short HEAD || true)
-            test -z "$(git -C "$app" status --porcelain --untracked-files=no)" || { echo 'Tracked production changes; no release applied.'; exit 1; }
+            test "$old" = "$base" || { echo 'Unexpected live revision; no release applied.'; exit 1; }
+            test -z "$(git -C "$app" status --porcelain -- booking/mobile_api.py booking/services.py booking/simplybook_outbound.py)" || { echo 'Booking source has live modifications; no release applied.'; exit 1; }
+            test "$(git -C "$app" hash-object "$app/booking/mobile_api.py")" = b2cd86d4cb8889d5d3af660f037af6db5292ace2
+            test "$(git -C "$app" hash-object "$app/booking/services.py")" = 3f848f641d2be8688ff0afb42a09827dce390bf9
+            test "$(git -C "$app" hash-object "$app/booking/simplybook_outbound.py")" = 13075a3106a2332ccd670cf11df9f9fcb9e85d57
+            dirty_fingerprint() {
+              { git -C "$app" diff --binary; git -C "$app" diff --cached --binary; git -C "$app" status --porcelain --untracked-files=no; } | sha256sum
+            }
+            dirty_before=$(dirty_fingerprint)
             git -C "$app" fetch --no-tags origin "$target" "$base"
-            for file in booking/mobile_api.py booking/tests.py; do
-              test "$(git -C "$app" rev-parse "$old:$file")" = "$(git -C "$app" rev-parse "$base:$file")" || { echo "Unexpected live baseline for $file; no release applied."; exit 1; }
-            done
-            git -C "$app" merge-base --is-ancestor "$old" "$target" || { echo 'Diverged production revision; no release applied.'; exit 1; }
-            changes=$(git -C "$app" diff --name-only "$old" "$target")
-            if test "$changes" != "$(printf '%s\n' booking/mobile_api.py booking/tests.py)"; then
-              echo 'Production delta exceeds approved two-file scope; no release applied.'
-              exit 1
-            fi
+            git -C "$app" merge-base --is-ancestor "$old" "$target"
+            test "$(git -C "$app" diff --name-only "$old" "$target")" = booking/mobile_api.py || { echo 'Unexpected deployment scope; no release applied.'; exit 1; }
+            test "$(git -C "$app" rev-parse "$target:booking/mobile_api.py")" = 7a9c31d1eec3605d774bd19e0733cf283e06e18a
             health() {
               for i in $(seq 1 12); do
                 if systemctl is-active --quiet aesthetic-book && curl -fsS --max-time 5 https://book.a-esthetic.de/api/health/ >/dev/null; then return 0; fi
@@ -69,6 +71,7 @@ jobs:
             trap rollback EXIT
             cutover=1
             git -C "$app" switch --no-overwrite-ignore --detach "$target"
+            test "$(dirty_fingerprint)" = "$dirty_before" || { echo 'Unrelated local changes differ; rolling back.'; exit 1; }
             systemctl restart aesthetic-book
             health
             /opt/aesthetic-book/venv/bin/python - <<'PY'
@@ -93,4 +96,6 @@ jobs:
             print('BOOK_RANGE_91_LIVE_OK elapsed_seconds=%.2f' % elapsed)
             PY
             test "$(git -C "$app" rev-parse HEAD)" = "$target"
+            test "$(dirty_fingerprint)" = "$dirty_before"
+            echo "UNRELATED_PRODUCTION_CHANGES_PRESERVED"
             echo "BOOK_BACKEND_DEPLOYED=$target"
