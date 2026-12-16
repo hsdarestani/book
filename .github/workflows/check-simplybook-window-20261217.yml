@@ -18,37 +18,79 @@ jobs:
           command_timeout: 3m
           script: |
             set -eu
-            /opt/aesthetic-book/venv/bin/python - <<'PY'
-            import json, time, urllib.request, urllib.parse, urllib.error
+            app=/opt/aesthetic-book/app
+            echo "LIVE_REVISION=$(git -C "$app" rev-parse HEAD)"
+            echo "BOOK_SERVICE=$(systemctl is-active aesthetic-book)"
+            git -C "$app" diff --name-only -- booking/api.py booking/mobile_api.py booking/services.py booking/simplybook_outbound.py booking/mobile_availability_cache.py | sed 's/^/LOCAL_MODIFIED_FILE=/'
+            systemctl list-timers --all --no-pager --no-legend | awk '/simplybook/ {print "SYNC_TIMER_PRESENT", $(NF-1), $NF}'
+            journalctl -u aesthetic-book --since '15 minutes ago' --no-pager -o cat | python3 -c 'import sys,re,collections; pat=re.compile(r"SimplyBook outbound method=([A-Za-z]+) code=(-?\d+|unknown) categories=([a-z, ]+)"); print("RECENT_VENDOR_ERRORS",dict(collections.Counter(m.groups() for l in sys.stdin if (m:=pat.search(l)))))'
+            pid=$(systemctl show aesthetic-book --property=MainPID --value)
+            test "$pid" -gt 1
+            /opt/aesthetic-book/venv/bin/python - "$pid" <<'PY'
+            import os, sys, json, shlex, urllib.request, urllib.error, re, time
+            from pathlib import Path
             from datetime import datetime
             from zoneinfo import ZoneInfo
-            base = 'https://book.a-esthetic.de'
-            def read(path, query=None, timeout=30):
-                url = base + path + ('?' + urllib.parse.urlencode(query) if query else '')
-                start = time.monotonic()
+            env = dict(part.split(b'=', 1) for part in Path('/proc/'+sys.argv[1]+'/environ').read_bytes().split(b'\0') if b'=' in part)
+            env = {k.decode(): v.decode(errors='replace') for k,v in env.items()}
+            names=('SIMPLYBOOK_COMPANY_LOGIN','SIMPLYBOOK_USER_LOGIN','SIMPLYBOOK_API_USER_KEY','SIMPLYBOOK_USER_PASSWORD')
+            creds={key:env.get(key,'') for key in names}
+            directory=env.get('CREDENTIALS_DIRECTORY')
+            if directory and not (creds[names[0]] and creds[names[1]] and (creds[names[2]] or creds[names[3]])):
                 try:
-                    with urllib.request.urlopen(url, timeout=timeout) as response:
-                        data = json.load(response)
-                    print('PROBE', path, 'days', (query or {}).get('days', 1), 'HTTP=200', 'elapsed=%.2f' % (time.monotonic()-start), 'groups', len(data.get('days', [])), 'slots', len(data.get('slots', [])))
-                    return data
-                except urllib.error.HTTPError as error:
-                    try:
-                        code = json.load(error).get('error')
-                    except Exception:
-                        code = 'unparseable'
-                    if code not in {'source_availability_unavailable','invalid_day','invalid_day_range','invalid_request','not_available','staff_not_found','service_not_found'}:
-                        code = 'other'
-                    print('PROBE', path, 'days', (query or {}).get('days', 1), 'HTTP='+str(error.code), 'code='+code, 'elapsed=%.2f' % (time.monotonic()-start))
-                    return {}
-                except (TimeoutError, urllib.error.URLError):
-                    print('PROBE_TRANSPORT_ERROR', path, (query or {}).get('days', 1))
-                    return {}
-            service = next(item for item in read('/api/services/')['services'] if item['name'] == 'Ästhetische Erstberatung')
-            staff = next(item for item in read('/api/staff/', {'service_id': service['id']})['staff'] if 'Ariane' in item['name'])
-            params = {'service_id': service['id'], 'staff_id': staff['id']}
-            day = datetime.now(ZoneInfo('Europe/Berlin')).date().isoformat()
-            read('/api/mobile/slots/', {**params, 'day': day})
-            read('/api/availability/overview/', {**params, 'days': 7})
-            read('/api/availability/overview/', {**params, 'days': 30})
+                    for line in (Path(directory)/'simplybook').read_text().splitlines():
+                        parts=shlex.split(line)
+                        if len(parts)==2 and parts[0]=='export':
+                            key,_,value=parts[1].partition('=')
+                            if key in creds and not creds[key]:
+                                creds[key]=value
+                except (OSError,ValueError) as exc:
+                    print('CREDENTIAL_FILE_STATUS',type(exc).__name__)
+            company,user,key,password=(creds[n].strip() for n in names)
+            print('CONFIG', 'company_present='+str(bool(company)), 'user_present='+str(bool(user)), 'key_present='+str(bool(key)), 'password_present='+str(bool(password)), 'outbound_enabled='+str(env.get('SIMPLYBOOK_OUTBOUND_ENABLED')=='1'), 'availability_enabled='+str(env.get('SIMPLYBOOK_AVAILABILITY_ENABLED')=='1'))
+            if not (company and user and (key or password)):
+                print('VENDOR_PROBE_STOP missing_credentials')
+                sys.exit(0)
+            def call(url, method, params, headers=None):
+                req=urllib.request.Request(url,data=json.dumps({'jsonrpc':'2.0','method':method,'params':params,'id':1}).encode(),headers={'Content-Type':'application/json',**(headers or {})})
+                start=time.monotonic()
+                try:
+                    with urllib.request.urlopen(req,timeout=12) as res:
+                        status=res.status
+                        retry=res.headers.get('Retry-After','')
+                        body=json.load(res)
+                except urllib.error.HTTPError as ex:
+                    status=ex.code
+                    retry=ex.headers.get('Retry-After','')
+                    try: body=json.load(ex)
+                    except Exception: body={}
+                except Exception as exc:
+                    print('VENDOR',method,'transport='+type(exc).__name__,'elapsed=%.2f'%(time.monotonic()-start)); return None
+                err=body.get('error') or {}
+                message=str(err.get('message',''))+' '+str(err.get('data',''))
+                words=('too many','rate limit','daily','monthly','quota','subscription','permission','invalid','expired','disabled','blocked','api key','token','limit exceeded','per minute','per hour','per day')
+                categories=','.join(x for x in words if x in message.lower()) or 'none'
+                code=err.get('code')
+                if not isinstance(code,int): code='none'
+                print('VENDOR',method,'http='+str(status),'rpc_code='+str(code),'categories='+categories,'retry_after='+ (retry if retry.isdigit() else 'not_numeric_or_absent'),'elapsed=%.2f'%(time.monotonic()-start))
+                if status != 200 or err: return None
+                return body.get('result')
+            login='https://user-api.simplybook.me/login'
+            admin='https://user-api.simplybook.me/admin'
+            token=call(login,'getUserToken',[company,user,key or password])
+            print('AUTHENTICATION_OK',bool(token))
+            if not token: sys.exit(0)
+            headers={'X-Company-Login':company,'X-User-Token':token}
+            info=call(admin,'getCompanyInfo',[],headers)
+            if info is None: sys.exit(0)
+            if isinstance(info,dict):
+                for k,v in info.items():
+                    if isinstance(k,str) and re.fullmatch(r'[A-Za-z0-9_]{1,60}',k) and any(x in k.lower() for x in ('quota','limit','remaining','api_requests','subscription')):
+                        if isinstance(v,(bool,int,float)): print('ACCOUNT_LIMIT_FIELD',k,v)
+            day=datetime.now(ZoneInfo('Europe/Berlin')).date().isoformat()
+            matrix=call(admin,'getStartTimeMatrix',[day,day,8,2,1],headers)
+            if matrix is None: sys.exit(0)
+            print('MATRIX_SHAPE_OK',isinstance(matrix,dict),'date_count',len(matrix) if isinstance(matrix,dict) else 0)
+            reserved=call(admin,'getReservedTimeIntervals',[day,day,8,2,1],headers)
+            print('RESERVED_SHAPE_OK',isinstance(reserved,dict),'date_count',len(reserved) if isinstance(reserved,dict) else 0)
             PY
-            journalctl -u aesthetic-book --since '30 minutes ago' --no-pager -o cat | python3 -c 'import sys,re,collections; pat=re.compile(r"SimplyBook outbound method=(getStartTimeMatrix|getReservedTimeIntervals) code=(-?\d+|unknown) categories=([a-z, ]+)"); print("SAFE_VENDOR_DIAGNOSTICS",dict(collections.Counter(m.groups() for l in sys.stdin if (m:=pat.search(l)))))'
