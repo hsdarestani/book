@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -214,7 +215,13 @@ class BookingApiTests(TestCase):
         self.service = Service.objects.get(slug='aesthetische-erstberatung')
         self.staff.services.add(self.service)
         slot = self.future_slot()
-        with patch('booking.mobile_api.sync_package', return_value={}), patch('booking.mobile_api.send_booking_emails') as email:
+        vendor_slots = ({slot.date().isoformat(): [slot]}, [])
+        with (
+            patch.dict(os.environ, {'SIMPLYBOOK_OUTBOUND_ENABLED': '1', 'SIMPLYBOOK_AVAILABILITY_ENABLED': '1'}),
+            patch('booking.mobile_api.booking_source_availability', return_value=vendor_slots),
+            patch('booking.mobile_api.sync_package', return_value={}),
+            patch('booking.mobile_api.send_booking_emails') as email,
+        ):
             response = self.client.post('/api/mobile/booking/', data=json.dumps({
                 'service_id':self.service.pk,'staff_id':self.staff.pk,'starts_at':slot.isoformat()}),content_type='application/json')
             self.assertEqual(response.status_code,201,response.content)
