@@ -23,7 +23,8 @@ from .notifications import notify_booking_created, notify_customer_cancelled, no
 from .demo_booking_guard import is_blocked_demo_customer, blocked_demo_response, log_blocked_demo_booking
 from .package_bridge import sync_package
 from .services import BOOKING_HORIZON_DAYS, LEAD_TIME, available_slots, booking_source_availability, create_appointment, source_day
-from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS, integrated, patient_booking_answers
+from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS, integrated, patient_booking_answers, public_availability_enabled
+from .mobile_availability_cache import cached_source_window
 from .simplybook_writeback import change_locked, source_editable, source_id
 
 CHANGE_DEADLINE_HOURS = max(1, int(getattr(settings, 'BOOKING_CHANGE_DEADLINE_HOURS', 24)))
@@ -219,7 +220,21 @@ def mobile_slots(request):
             # booking overview's 30-day windows while retaining the mobile
             # range contract and the legacy single-day response.
             sources = []
-            if range_requested:
+            if integrated(service, member) and public_availability_enabled():
+                # Align windows to the clinic's current horizon, not to the
+                # requesting device. Legacy single-day requests coalesce into
+                # exactly the same windows as the new batched client.
+                first_offset = ((day - today).days // 30) * 30
+                last_offset = ((end_day - today).days // 30) * 30
+                for offset in range(first_offset, last_offset + 1, 30):
+                    start = today + timedelta(days=offset)
+                    finish = min(horizon, start + timedelta(days=29))
+                    window = [date for date in dates if start <= date <= finish]
+                    source = cached_source_window(
+                        service, member, start, finish, fetch=booking_source_availability,
+                    )
+                    sources.append((window, source))
+            elif range_requested:
                 for offset in range(0, days, 30):
                     start = dates[offset]
                     finish = min(end_day, start + timedelta(days=29))
