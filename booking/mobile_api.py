@@ -215,18 +215,27 @@ def mobile_slots(request):
     provider_available = False
     for member in staff:
         try:
-            # One vendor session and date-range lookup per provider instead of
-            # repeating login, time matrix and reservations for every day.
-            source = (booking_source_availability(service, member, day, end_day)
-                      if range_requested else booking_source_availability(service, member, day))
+            # SimplyBook rejects oversized windows. Match the proven public
+            # booking overview's 30-day windows while retaining the mobile
+            # range contract and the legacy single-day response.
+            sources = []
+            if range_requested:
+                for offset in range(0, days, 30):
+                    start = dates[offset]
+                    finish = min(end_day, start + timedelta(days=29))
+                    source = booking_source_availability(service, member, start, finish)
+                    sources.append((dates[offset:offset + 30], source))
+            else:
+                sources.append((dates, booking_source_availability(service, member, day)))
         except SOURCE_AVAILABILITY_ERRORS:
             continue
         provider_available = True
-        for date in dates:
-            slots_by_day[date].update(available_slots(
-                service, member, date, exclude_appointment_id=exclude_id,
-                reserved_duration=reserved_duration, source_availability=source_day(source, date),
-            ))
+        for window, source in sources:
+            for date in window:
+                slots_by_day[date].update(available_slots(
+                    service, member, date, exclude_appointment_id=exclude_id,
+                    reserved_duration=reserved_duration, source_availability=source_day(source, date),
+                ))
     if not provider_available:
         return _error('source_availability_unavailable', 'Die Terminverfügbarkeit kann gerade nicht geprüft werden.', 503)
     if range_requested:
