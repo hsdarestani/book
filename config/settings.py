@@ -145,3 +145,5 @@ if os.getenv('EMAIL_HOST'):
         raise ValueError('EMAIL_USE_SSL und EMAIL_USE_TLS dürfen nicht gleichzeitig aktiviert sein.')
 else:
     EMAIL_BACKEND = 'django.core.mail.backends.console.EmailBackend'
+# Optional, standalone public-information page; never enable tracking in booking forms.
+PUBLIC_INFORMATION_PIXEL_ENABLED = os.getenv('PUBLIC_INFORMATION_PIXEL_ENABLED', '0') == '1'
