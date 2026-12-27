@@ -53,6 +53,21 @@ jobs:
                     print(name+'_'+marker+'='+str(bool(re.search(pattern,text,re.I))).lower())
                 for m in re.finditer(r'(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning)):',text):
                     print(name+'_exception_class='+m.group(1))
+            import json
+            from collections import Counter
+            p=audit/'reconciliation.json'
+            if p.is_file():
+                print('RECONCILIATION_BYTES='+str(p.stat().st_size))
+                if p.stat().st_size:
+                    d=json.loads(p.read_text())
+                    for key,value in d.get('reconciliation',{}).items():
+                        if isinstance(value,list):
+                            print('RECON_'+key+'='+str(len(value)))
+                            if key=='field_mismatches':
+                                print('MISMATCH_FIELD_COUNTS='+str(dict(Counter(f for row in value for f in row.get('fields',[])))))
+                        elif key=='sync_state_counts':
+                            print('SYNC_STATE_COUNTS='+str(value))
+                    print('SOURCE_COUNTS='+str(d.get('source',{})))
             PY
             printf 'BASELINE='; git -C /opt/aesthetic-book/app rev-parse HEAD
             printf 'SYNC_TIMER='; systemctl is-enabled aesthetic-simplybook-sync.timer || true
