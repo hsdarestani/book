@@ -33,9 +33,14 @@ env:
 
 jobs:
   rehearse:
-    if: inputs.release == 'yes' && inputs.legacy_public_bookings_closed == 'yes'
     runs-on: ubuntu-24.04
     steps:
+      - name: Require explicit cutover and legacy closure
+        env:
+          RELEASE: ${{ inputs.release }}
+          LEGACY_CLOSED: ${{ inputs.legacy_public_bookings_closed }}
+        run: |
+          test "$RELEASE" = yes && test "$LEGACY_CLOSED" = yes || { echo 'Cutover refused: both explicit confirmations are required.'; exit 1; }
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.BOOK_TARGET }}
