@@ -1,0 +1,47 @@
+name: Standalone production preflight diagnostics (read-only)
+on:
+  push:
+    branches: [audit/standalone-cutover-preflight]
+    paths: ['.github/workflows/standalone-cutover-preflight-audit.yml']
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Inspect exact release prerequisites without altering production
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 2m
+          script: |
+            set -eu
+            app=/opt/aesthetic-book/app
+            env_file=/etc/aesthetic-book.env
+            credentials_file=/etc/aesthetic-simplybook-credentials.env
+            printf 'BASELINE_MATCH='
+            if test "$(git -C "$app" rev-parse HEAD)" = d376ae28f08a36e983000d803aa639586ed1ae06; then echo yes; else echo no; fi
+            printf 'TRACKED_CLEAN='
+            if test -z "$(git -C "$app" status --porcelain --untracked-files=no)"; then echo yes; else echo no; git -C "$app" status --porcelain --untracked-files=no; fi
+            for name in env_file credentials_file; do
+              path="${!name}"
+              if test -f "$path"; then echo "${name}_regular_target=yes"; else echo "${name}_regular_target=no"; fi
+              if test -L "$path"; then echo "${name}_symlink=yes"; else echo "${name}_symlink=no"; fi
+            done
+            if systemctl is-active --quiet aesthetic-book; then echo SERVICE_ACTIVE=yes; else echo SERVICE_ACTIVE=no; fi
+            if curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null; then echo HEALTH=yes; else echo HEALTH=no; fi
+            for cmd in pg_config pg_dump pg_restore; do
+              if command -v "$cmd" >/dev/null; then echo "${cmd}_available=yes"; else echo "${cmd}_available=no"; fi
+            done
+            if command -v pg_config >/dev/null; then
+              for cmd in initdb pg_ctl pg_restore; do
+                if test -x "$(pg_config --bindir)/$cmd"; then echo "${cmd}_available=yes"; else echo "${cmd}_available=no"; fi
+              done
+            fi
+            systemctl list-unit-files --no-legend --no-pager | awk 'tolower($1) ~ /(^|[-_.])simplybook([-_.]|$)/ && $1 ~ /\.(service|timer)$/ {print "SYNC_UNIT=" $1 " STATE=" $2}'
