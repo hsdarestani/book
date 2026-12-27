@@ -106,6 +106,12 @@ jobs:
                     exact=[r for r in candidates if a.simplybook_event_id and a.simplybook_client_id and str(r.get('event_id') or '')==str(a.simplybook_event_id) and str(r.get('client_id') or '')==str(a.simplybook_client_id)]
                     counts[(a.simplybook_sync_state,a.status,len(candidates),len(exact),sum(str(r.get('is_confirm'))=='1' for r in exact))]+=1
                 print('UNRESOLVED_SOURCE_MATCH_AGGREGATE='+str(dict(counts)))
+                counts=Counter()
+                for a in rows:
+                    if a.simplybook_event_id and a.simplybook_client_id:
+                        same=[r for r in raw['bookings'] if str(r.get('event_id') or '')==str(a.simplybook_event_id) and str(r.get('client_id') or '')==str(a.simplybook_client_id) and (parse_source_datetime(r.get('start_date'),tz) or timezone.now()-timedelta(days=1)) > timezone.now()]
+                        counts[(a.simplybook_sync_state,a.status,len(same),sum(str(r.get('is_confirm'))=='1' for r in same))]+=1
+                print('UNRESOLVED_FUTURE_IDENTITY_AGGREGATE='+str(dict(counts)))
             PY
             )"
             printf 'BASELINE='; git -C /opt/aesthetic-book/app rev-parse HEAD
