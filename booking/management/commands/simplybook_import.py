@@ -367,11 +367,13 @@ class Command(BaseCommand):
                         'closed':closed,'start_time_1':None if closed else start_time,'end_time_1':None if closed else end_time,
                         'start_time_2':None,'end_time_2':None})
                     summary['daily_schedules_written']+=1
-            if options.get('strict') and (summary['skipped_bookings'] or summary['missing_source_client_ids']):
+            if options.get('strict') and summary['skipped_bookings']:
                 # Emit aggregate diagnostics before the transaction rolls back.
                 # This contains no patient fields and lets the protected runner
                 # identify the source completeness defect without exposing the
-                # encrypted export or credentials.
+                # encrypted export or credentials. Missing client rows are not
+                # fatal because their bookings are imported with a synthetic
+                # profile and the original source-client ID preserved.
                 self.stdout.write('SIMPLYBOOK_STRICT_FAILURE_JSON=' + json.dumps({
                     'skipped_bookings': summary['skipped_bookings'],
                     'missing_source_client_ids': summary['missing_source_client_ids'],
@@ -380,7 +382,7 @@ class Command(BaseCommand):
                     'source_services': summary['source_services'],
                     'source_providers': summary['source_providers'],
                 }, sort_keys=True))
-                raise CommandError('Incomplete SimplyBook source import: rollback requested (missing bookings or client IDs).')
+                raise CommandError('Incomplete SimplyBook source import: rollback requested (unrepresentable bookings).')
             if options.get('dry_run'): transaction.set_rollback(True)
 
         prefix='SIMPLYBOOK_DRY_RUN_JSON=' if options.get('dry_run') else 'SIMPLYBOOK_IMPORT_JSON='
