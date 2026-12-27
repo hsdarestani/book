@@ -14,7 +14,6 @@ from pathlib import Path
 from datetime import UTC, timedelta
 from django.db import models, transaction
 from django.utils import timezone
-from django.conf import settings
 from .clinical_time import CLINIC_TZ, parse_appointment_start, parse_clinic_wall_time
 from .models import Appointment, SimplyBookClientLink
 from .customer_identity import normalize_name, normalize_email, normalize_phone
