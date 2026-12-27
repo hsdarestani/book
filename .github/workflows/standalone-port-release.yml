@@ -29,7 +29,7 @@ concurrency:
 
 env:
   BOOK_BASELINE: d376ae28f08a36e983000d803aa639586ed1ae06
-  BOOK_TARGET: 4f5e5bce93bc3e0393022585a16c8ac95fc4ed26
+  BOOK_TARGET: b6e6bafc2548823e6315832bef004ed8db7e991f
 
 jobs:
   rehearse:
@@ -74,7 +74,7 @@ jobs:
           command_timeout: 30m
           envs: BOOK_BASELINE,BOOK_TARGET
           script: |
-            set -euo pipefail
+            set -Eeuo pipefail
             app=/opt/aesthetic-book/app
             env_file=/etc/aesthetic-book.env
             credentials_file=/etc/aesthetic-simplybook-credentials.env
@@ -178,6 +178,7 @@ jobs:
               'booking/services.py' \
               'booking/simplybook_outbound.py' \
               'booking/simplybook_writeback.py' \
+              'booking/test_simplybook_sync_integrity.py' \
               'booking/test_standalone_mode.py' \
               'docs/standalone-cutover.md' | LC_ALL=C sort > "$audit/allowed-files"
             diff -u "$audit/allowed-files" "$audit/changed-files"
@@ -298,9 +299,15 @@ jobs:
             payload=json.load(open(sys.argv[1], encoding='utf-8'))
             result=payload['reconciliation']
             required=['missing_local_booking_ids','duplicate_source_booking_ids','duplicate_local_booking_ids','field_mismatches','future_unresolved_booking_ids']
-            failed={key: result.get(key) for key in required if result.get(key)}
+            failed={key: len(result[key]) for key in required if result.get(key)}
+            source=payload['source']
+            if source['appointments'] < 1199 or source['customers'] < 945 or source['services'] < 11 or source['providers'] < 1:
+                raise SystemExit('Source inventory incomplete relative to verified baseline')
             if failed:
-                raise SystemExit('reconciliation gate failed: '+json.dumps(failed, sort_keys=True))
+                raise SystemExit('reconciliation gate failed (counts only): '+json.dumps(failed, sort_keys=True))
+            print('BOOK_RECONCILIATION_GATE_PASSED=all_identity_and_status_checks')
+            print('BOOK_SOURCE_INVENTORY_COUNTS='+json.dumps(source, sort_keys=True))
+            print('BOOK_PRESERVED_NATIVE_ONLY_FUTURE='+str(len(result.get('proven_native_only_future_booking_ids', []))))
             PY
             cp -a -- "$env_file" "$audit/aesthetic-book.env.pre-standalone"
             tmp_env="$(mktemp /etc/.aesthetic-book.env.XXXXXXXX)"
