@@ -68,10 +68,13 @@ jobs:
             backups=/opt/aesthetic-book/remediation-rollbacks
             audit_root=/opt/aesthetic-book/private/standalone-cutovers
             audit="$audit_root/$(date +%Y%m%d-%H%M%S)"
-            stage="$(mktemp -d /opt/aesthetic-book/.standalone-cutover-stage.XXXXXXXX)"
+            stage="$(mktemp -d /tmp/aesthetic-book-cutover.XXXXXXXX)"
+            raw=""
+            db_raw=""
+            units_changed=0
             mode_switched=0
             code_switched=0
-            disabled_units=()
+            umask 077
             install -d -m 0700 "$backups" "$audit_root" "$audit"
             original_branch="$(git -C "$app" symbolic-ref --quiet --short HEAD || true)"
             cleanup() {
@@ -79,25 +82,38 @@ jobs:
               if (( rc != 0 )); then
                 if (( mode_switched )); then
                   cp -a -- "$audit/aesthetic-book.env.before" "$env_file" || true
-                  while IFS= read -r unit; do
-                    [[ -n "$unit" ]] && systemctl enable --now "$unit" || true
-                  done < "$audit/disabled-units"
+
                 fi
                 if (( code_switched )); then
-                  git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_BASELINE" || true
+                  (umask 022; git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_BASELINE") || true
                   if [[ -d "$audit/staticfiles.before" ]]; then
                     rm -rf -- "$app/staticfiles"
                     cp -a -- "$audit/staticfiles.before" "$app/staticfiles"
                   fi
                   systemctl restart aesthetic-book || true
                 fi
-                echo "BOOK_STANDALONE_CUTOVER_ROLLBACK=$BOOK_BASELINE"
-                curl -fsS --retry 5 --retry-connrefused --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null || true
+                if (( units_changed )); then
+                  while read -r unit enabled active; do
+                    case "$enabled" in
+                      enabled) systemctl enable "$unit" || true ;;
+                      enabled-runtime) systemctl enable --runtime "$unit" || true ;;
+                    esac
+                    if [[ "$active" == active ]]; then systemctl start "$unit" || true; fi
+                  done < "$audit/unit-states"
+                fi
+                if test "$(git -C "$app" rev-parse HEAD)" = "$BOOK_BASELINE" && systemctl is-active --quiet aesthetic-book && curl -fsS --retry 5 --retry-connrefused --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null; then
+                  echo "BOOK_STANDALONE_ROLLBACK_BASELINE_HEALTHY=$BOOK_BASELINE"
+                else
+                  echo "BOOK_STANDALONE_ROLLBACK_NEEDS_ATTENTION=$BOOK_BASELINE"
+                fi
               fi
+              [[ -z "$raw" ]] || rm -f -- "$raw"
+              [[ -z "$db_raw" ]] || rm -f -- "$db_raw"
               git -C "$app" worktree remove --force "$stage" >/dev/null 2>&1 || true
               exit "$rc"
             }
             trap cleanup EXIT
+            trap 'echo "BOOK_STANDALONE_FAILED_LINE=$LINENO" >&2' ERR
             exec 9>"$backups/release.lock"
             flock -n 9
             test "$(git -C "$app" rev-parse HEAD)" = "$BOOK_BASELINE"
@@ -107,15 +123,72 @@ jobs:
             systemctl is-active --quiet aesthetic-book
             curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
             git -C "$app" fetch --no-tags origin "$BOOK_TARGET"
+            git -C "$app" merge-base --is-ancestor "$BOOK_BASELINE" "$BOOK_TARGET"
+            git -C "$app" diff --name-only "$BOOK_BASELINE" "$BOOK_TARGET" | LC_ALL=C sort > "$audit/changed-files"
+            printf '%s\n' '.github/workflows/standalone-reconciliation.yml' \
+              'booking/admin_views.py' \
+              'booking/availability_outage.py' \
+              'booking/email_cancellation.py' \
+              'booking/management/commands/fix_simplybook_owner.py' \
+              'booking/management/commands/simplybook_import.py' \
+              'booking/management/commands/standalone_reconcile.py' \
+              'booking/management/commands/sync_simplybook_continuous.py' \
+              'booking/management/commands/sync_simplybook_notes.py' \
+              'booking/management/commands/sync_simplybook_outbound_only.py' \
+              'booking/operating_mode.py' \
+              'booking/services.py' \
+              'booking/simplybook_outbound.py' \
+              'booking/simplybook_writeback.py' \
+              'booking/test_standalone_mode.py' \
+              'docs/standalone-cutover.md' | LC_ALL=C sort > "$audit/allowed-files"
+            diff -u "$audit/allowed-files" "$audit/changed-files"
             cp -a -- "$env_file" "$audit/aesthetic-book.env.before"
             cp -a -- "$app/staticfiles" "$audit/staticfiles.before"
             git -C "$app" rev-parse HEAD > "$audit/previous-revision"
-            git -C "$app" worktree add --detach "$stage" "$BOOK_TARGET"
+            set -a
+            source "$env_file"
+            source "$credentials_file"
+            set +a
+            (umask 022; git -C "$app" worktree add --detach "$stage" "$BOOK_TARGET")
             chmod 0755 "$stage"
-            runuser -u aestheticbook -- bash -c "set -ae; source '$env_file'; cd '$stage'; /opt/aesthetic-book/venv/bin/python manage.py check"
+            runuser -u aestheticbook --preserve-environment -- bash -c "cd '$stage'; /opt/aesthetic-book/venv/bin/python manage.py check"
+            key=/root/.aesthetic-book-backup-key
+            if [ ! -s "$key" ]; then
+              openssl rand -base64 48 > "$key"
+              chmod 0600 "$key"
+            fi
+            db_raw="$(mktemp /tmp/aesthetic-book-db.XXXXXXXX.dump)"
+            chown aestheticbook:aestheticbook "$db_raw"
+            runuser -u aestheticbook --preserve-environment -- /opt/aesthetic-book/venv/bin/python - "$stage" "$db_raw" >"$audit/database-backup.log" 2>&1 <<'PY'
+            import os, sys, subprocess
+            sys.path.insert(0, sys.argv[1])
+            os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+            import django
+            django.setup()
+            from django.db import connections
+            cfg = connections["default"].settings_dict
+            if "postgresql" not in cfg["ENGINE"]:
+                raise RuntimeError("Expected PostgreSQL production database")
+            env = os.environ.copy()
+            if cfg.get("PASSWORD"):
+                env["PGPASSWORD"] = str(cfg["PASSWORD"])
+            args = ["pg_dump", "--no-password", "--format=custom", "--file", sys.argv[2], "--dbname", str(cfg["NAME"])]
+            for key, option in (("HOST", "--host"), ("PORT", "--port"), ("USER", "--username")):
+                if cfg.get(key):
+                    args.extend([option, str(cfg[key])])
+            subprocess.run(args, env=env, check=True)
+            PY
+            test -s "$db_raw"
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$db_raw" -out "$audit/postgres.dump.enc" -pass file:"$key"
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$audit/postgres.dump.enc" -pass file:"$key" | cmp -s "$db_raw" -
+            pg_restore --list "$db_raw" > "$audit/postgres-restore-list"
+            test -s "$audit/postgres-restore-list"
+            rm -f -- "$db_raw"
+            db_raw=""
+            echo "BOOK_DATABASE_BACKUP_VERIFIED=encrypted_roundtrip_and_archive_list"
             code_switched=1
-            git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_TARGET"
-            runuser -u aestheticbook -- bash -c "set -ae; source '$env_file'; cd '$app'; /opt/aesthetic-book/venv/bin/python manage.py collectstatic --noinput"
+            (umask 022; git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_TARGET")
+            runuser -u aestheticbook --preserve-environment -- bash -c "umask 022; cd '$app'; /opt/aesthetic-book/venv/bin/python manage.py collectstatic --noinput"
             systemctl restart aesthetic-book
             for attempt in {1..12}; do
               if systemctl is-active --quiet aesthetic-book && curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null; then break; fi
@@ -123,14 +196,28 @@ jobs:
             done
             systemctl is-active --quiet aesthetic-book
             curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
-            set -a
-            source "$env_file"
-            source "$credentials_file"
-            set +a
-            raw="$audit/simplybook-export.json"
+            systemctl list-unit-files --no-legend | awk 'tolower($1) ~ /(^|[-_.])simplybook([-_.]|$)/ && $1 ~ /\.(service|timer)$/ {print $1}' | sort -u > "$audit/disabled-units"
+            test -s "$audit/disabled-units"
+            while IFS= read -r unit; do
+              [[ -n "$unit" ]] || continue
+              enabled="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
+              active="$(systemctl is-active "$unit" 2>/dev/null || true)"
+              printf '%s %s %s\n' "$unit" "$enabled" "$active"
+            done < "$audit/disabled-units" > "$audit/unit-states"
+            units_changed=1
+            while IFS= read -r unit; do
+              [[ "$unit" == *.timer ]] || continue
+              systemctl stop "$unit"
+            done < "$audit/disabled-units"
+            while IFS= read -r unit; do
+              [[ "$unit" == *.service ]] || continue
+              systemctl stop "$unit"
+            done < "$audit/disabled-units"
+            raw="$(mktemp /tmp/aesthetic-book-simplybook-export.XXXXXXXX.json)"
+            chown aestheticbook:aestheticbook "$raw"
             encrypted="$audit/simplybook-export.json.enc"
             import_log="$audit/import.log"
-            runuser -u aestheticbook --preserve-environment -- bash -c "cd '$app'; /opt/aesthetic-book/venv/bin/python manage.py migrate --noinput; /opt/aesthetic-book/venv/bin/python manage.py simplybook_import --strict --backup '$raw'; /opt/aesthetic-book/venv/bin/python manage.py fix_simplybook_owner; /opt/aesthetic-book/venv/bin/python manage.py sync_simplybook_notes; /opt/aesthetic-book/venv/bin/python manage.py list_simplybook_note_dates" >"$import_log" 2>&1
+            runuser -u aestheticbook --preserve-environment -- bash -ec "cd '$app'; /opt/aesthetic-book/venv/bin/python manage.py migrate --noinput; /opt/aesthetic-book/venv/bin/python manage.py simplybook_import --strict --backup '$raw'; /opt/aesthetic-book/venv/bin/python manage.py fix_simplybook_owner; /opt/aesthetic-book/venv/bin/python manage.py sync_simplybook_notes; /opt/aesthetic-book/venv/bin/python manage.py list_simplybook_note_dates" >"$import_log" 2>&1
             test -s "$raw"
             key=/root/.aesthetic-book-backup-key
             if [ ! -s "$key" ]; then
@@ -141,7 +228,9 @@ jobs:
             openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$raw" -out "$encrypted" -pass file:"$key"
             chown root:root "$encrypted"
             chmod 0600 "$encrypted"
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$encrypted" -pass file:"$key" | cmp -s "$raw" -
             rm -f -- "$raw"
+            raw=""
             test -s "$encrypted"
             reconcile_log="$audit/reconciliation.log"
             runuser -u aestheticbook --preserve-environment -- bash -c "cd '$app'; /opt/aesthetic-book/venv/bin/python manage.py standalone_reconcile" >"$reconcile_log" 2>&1
@@ -165,9 +254,16 @@ jobs:
             chmod --reference="$env_file" "$tmp_env"
             mv -- "$tmp_env" "$env_file"
             mode_switched=1
-            systemctl list-unit-files --no-legend | awk '$1 ~ /simplybook/i && $1 ~ /\.(service|timer)$/ {print $1}' | sort -u > "$audit/disabled-units"
             while IFS= read -r unit; do
-              [[ -n "$unit" ]] && systemctl disable --now "$unit"
+              [[ -n "$unit" ]] || continue
+              enabled="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
+              case "$enabled" in
+                enabled|enabled-runtime) systemctl disable --now "$unit" ;;
+                *) systemctl stop "$unit" ;;
+              esac
+              if systemctl is-active --quiet "$unit"; then exit 1; fi
+              enabled="$(systemctl is-enabled "$unit" 2>/dev/null || true)"
+              case "$enabled" in enabled|enabled-runtime) exit 1 ;; esac
             done < "$audit/disabled-units"
             systemctl restart aesthetic-book
             for attempt in {1..12}; do
