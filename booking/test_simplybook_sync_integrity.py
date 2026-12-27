@@ -1,5 +1,7 @@
 """Regression coverage for real SimplyBook identities and safe placeholder cleanup."""
 import io
+import json
+from types import SimpleNamespace
 import os
 from datetime import timedelta
 from tempfile import NamedTemporaryFile
@@ -80,6 +82,41 @@ class SimplyBookReliableSyncTests(TestCase):
         )
         self.assertEqual(initial, list(Appointment.objects.order_by("idempotency_key").values_list("customer_id", flat=True)))
         self.assertEqual(Customer.objects.filter(email="simplybook-booking-503@invalid.local").count(), 1)
+        self.assertEqual(
+            list(Appointment.objects.order_by("idempotency_key").values_list("simplybook_event_id", "simplybook_client_id")),
+            [("7", "101"), ("7", "102"), ("7", "")],
+        )
+        with patch.dict(os.environ, self.environment), patch(
+            "booking.management.commands.standalone_reconcile.rpc", side_effect=self.response
+        ):
+            out = io.StringIO()
+            call_command("standalone_reconcile", stdout=out)
+        payload = json.loads(out.getvalue().split("STANDALONE_RECONCILIATION_JSON=", 1)[1])
+        self.assertEqual(payload["reconciliation"]["field_mismatches"], [])
+        self.assertEqual(payload["reconciliation"]["missing_local_booking_ids"], [])
+
+    def test_native_only_proof_preserves_ambiguous_booking_holds(self):
+        from booking.management.commands.standalone_reconcile import proven_local_only, source_booking_status
+        local = SimpleNamespace(
+            simplybook_booking_id=None, idempotency_key="native-one", simplybook_event_id="",
+            simplybook_client_id="", simplybook_sync_state="blocked", status="new", source="web",
+            starts_at=self.start,
+        )
+        self.assertTrue(proven_local_only(local, set(), set()))
+        self.assertFalse(proven_local_only(local, {self.start}, set()))
+        local.simplybook_sync_state = "sending"
+        self.assertFalse(proven_local_only(local, set(), set()))
+        local.simplybook_sync_state = "review"
+        local.status = "cancelled"
+        local.simplybook_event_id, local.simplybook_client_id = "7", "101"
+        self.assertTrue(proven_local_only(local, {self.start}, set()))
+        self.assertFalse(proven_local_only(local, set(), {("7", "101")}))
+        local.simplybook_booking_id = "501"
+        self.assertFalse(proven_local_only(local, set(), set()))
+        self.assertEqual(source_booking_status({"is_confirm": "0"}), "cancelled")
+        self.assertEqual(source_booking_status({"is_confirm": "1"}), "confirmed")
+        self.assertEqual(source_booking_status({"is_confirm": "1", "is_cancelled": "1"}), "cancelled")
+
 
     @patch("booking.management.commands.simplybook_import.rpc")
     def test_verified_cancellation_with_deleted_client_does_not_stop_active_import(self, rpc):
