@@ -11,6 +11,14 @@ on:
         options:
           - "no"
           - "yes"
+      legacy_public_bookings_closed:
+        description: "Confirm the SimplyBook public booking flow is closed but read API remains available"
+        required: true
+        default: "no"
+        type: choice
+        options:
+          - "no"
+          - "yes"
 
 permissions:
   contents: read
@@ -25,7 +33,7 @@ env:
 
 jobs:
   rehearse:
-    if: inputs.release == 'yes'
+    if: inputs.release == 'yes' && inputs.legacy_public_bookings_closed == 'yes'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
