@@ -1,0 +1,133 @@
+name: Guarded standalone mode production port
+
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "Deploy the verified standalone port to the audited live baseline"
+        required: true
+        default: "no"
+        type: choice
+        options:
+          - "no"
+          - "yes"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+
+env:
+  BOOK_BASELINE: d376ae28f08a36e983000d803aa639586ed1ae06
+  BOOK_TARGET: eaa474943c9e89834997090f74e64345a579335a
+
+jobs:
+  rehearse:
+    if: inputs.release == 'yes'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BOOK_TARGET }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Validate candidate
+        env:
+          DJANGO_DEBUG: '1'
+          DJANGO_ALLOWED_HOSTS: '127.0.0.1,localhost,testserver,aesthetic-synthetic.test'
+        run: |
+          pip install -r requirements.txt
+          python manage.py check
+          python manage.py test booking.test_standalone_mode booking.test_simplybook_sync_integrity --noinput
+
+  release:
+    needs: rehearse
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy verified standalone port with rollback
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          BOOK_BASELINE: ${{ env.BOOK_BASELINE }}
+          BOOK_TARGET: ${{ env.BOOK_TARGET }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 20m
+          envs: BOOK_BASELINE,BOOK_TARGET
+          script: |
+            set -euo pipefail
+            app=/opt/aesthetic-book/app
+            env_file=/etc/aesthetic-book.env
+            backups=/opt/aesthetic-book/remediation-rollbacks
+            stage="$(mktemp -d /opt/aesthetic-book/.standalone-port-stage.XXXXXXXX)"
+            snapshot="$(mktemp -d "$backups/standalone-port.XXXXXXXX")"
+            original_branch="$(git -C "$app" symbolic-ref --quiet --short HEAD || true)"
+            cutover=0
+            cleanup() {
+              rc=$?
+              if (( rc != 0 && cutover )); then
+                if [[ -d "$snapshot/staticfiles" ]]; then
+                  git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_BASELINE" || true
+                  rm -rf -- "$app/staticfiles"
+                  cp -a -- "$snapshot/staticfiles" "$app/staticfiles"
+                  systemctl restart aesthetic-book || true
+                fi
+                echo "BOOK_STANDALONE_PORT_ROLLBACK=$BOOK_BASELINE"
+                curl -fsS --retry 5 --retry-connrefused --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null || true
+              fi
+              git -C "$app" worktree remove --force "$stage" >/dev/null 2>&1 || true
+              rm -rf -- "$snapshot"
+              exit "$rc"
+            }
+            trap cleanup EXIT
+            install -d -m 0700 "$backups"
+            exec 9>"$backups/release.lock"
+            flock -n 9
+            test "$(git -C "$app" rev-parse HEAD)" = "$BOOK_BASELINE"
+            test -z "$(git -C "$app" status --porcelain --untracked-files=no)"
+            test -f "$env_file" && test ! -L "$env_file"
+            systemctl is-active --quiet aesthetic-book
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+            git -C "$app" fetch --no-tags origin "$BOOK_TARGET"
+            git -C "$app" diff --name-only "$BOOK_BASELINE" "$BOOK_TARGET" | sort | diff -u - <(cat <<'EOF'
+            .github/workflows/standalone-reconciliation.yml
+            booking/admin_views.py
+            booking/availability_outage.py
+            booking/email_cancellation.py
+            booking/management/commands/fix_simplybook_owner.py
+            booking/management/commands/simplybook_import.py
+            booking/management/commands/standalone_reconcile.py
+            booking/management/commands/sync_simplybook_continuous.py
+            booking/management/commands/sync_simplybook_notes.py
+            booking/management/commands/sync_simplybook_outbound_only.py
+            booking/operating_mode.py
+            booking/services.py
+            booking/simplybook_outbound.py
+            booking/simplybook_writeback.py
+            booking/test_standalone_mode.py
+            docs/standalone-cutover.md
+            EOF
+            )
+            git -C "$app" worktree add --detach "$stage" "$BOOK_TARGET"
+            chmod 0755 "$stage"
+            runuser -u aestheticbook -- bash -c "set -ae; source '$env_file'; cd '$stage'; /opt/aesthetic-book/venv/bin/python manage.py check"
+            cp -a -- "$app/staticfiles" "$snapshot/staticfiles"
+            git -C "$app" rev-parse HEAD > "$snapshot/previous-revision"
+            cutover=1
+            git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_TARGET"
+            runuser -u aestheticbook -- bash -c "set -ae; source '$env_file'; cd '$app'; /opt/aesthetic-book/venv/bin/python manage.py collectstatic --noinput"
+            systemctl restart aesthetic-book
+            for attempt in {1..12}; do
+              if systemctl is-active --quiet aesthetic-book && curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null; then break; fi
+              sleep 2
+            done
+            systemctl is-active --quiet aesthetic-book
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+            test "$(git -C "$app" rev-parse HEAD)" = "$BOOK_TARGET"
+            echo "BOOK_STANDALONE_PORT_DEPLOYED=$BOOK_TARGET"
