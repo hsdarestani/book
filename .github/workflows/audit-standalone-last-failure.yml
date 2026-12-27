@@ -1,0 +1,59 @@
+name: Audit last standalone cutover failure (read only)
+on:
+  push:
+    branches: [audit/standalone-cutover-preflight]
+permissions:
+  contents: read
+
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Inspect private audit metadata without exposing patient information
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 30m
+          script: |
+            set -euo pipefail
+            python3 - <<'PY'
+            from pathlib import Path
+            import re
+            root=Path('/opt/aesthetic-book/private/standalone-cutovers')
+            audit=sorted((p for p in root.iterdir() if p.is_dir()),key=lambda p:p.name)[-1]
+            print('AUDIT_RUN='+audit.name)
+            for name in ['unit-states','import.log','simplybook-export.json.enc','reconciliation.log','reconciliation.json','aesthetic-book.env.pre-standalone']:
+                p=audit/name
+                print(name.replace('.','_')+'_present='+str(p.is_file()).lower())
+            for name in ['import.log','reconciliation.log']:
+                p=audit/name
+                if not p.is_file(): continue
+                text=p.read_text(errors='replace')
+                print(name+'_lines='+str(len(text.splitlines())))
+                for marker, pattern in {
+                    'MIGRATIONS':r'Running migrations|No migrations to apply',
+                    'API_RATE_LIMIT':r'too many requests|rate.limit|-32600',
+                    'API_UNAUTHORIZED':r'unauthorized|forbidden|subscription|expired|authentication failed',
+                    'TIMEOUT':r'timed out|timeout',
+                    'BACKUP_PERMISSION':r'PermissionError|Permission denied',
+                    'DB_INTEGRITY':r'IntegrityError|UniqueViolation|duplicate key',
+                    'UNKNOWN_COMMAND':r'Unknown command',
+                    'TRACEBACK':r'Traceback',
+                    'IMPORT_COMPLETE':r'import complete|imported .*bookings|imported .*appointments',
+                    'RECONCILIATION_JSON':r'STANDALONE_RECONCILIATION_JSON=',
+                    'MISSING_CLIENT':r'missing client|client.*not found',
+                }.items():
+                    print(name+'_'+marker+'='+str(bool(re.search(pattern,text,re.I))).lower())
+                for m in re.finditer(r'(?m)^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning)):',text):
+                    print(name+'_exception_class='+m.group(1))
+            PY
+            printf 'BASELINE='; git -C /opt/aesthetic-book/app rev-parse HEAD
+            printf 'SYNC_TIMER='; systemctl is-enabled aesthetic-simplybook-sync.timer || true
+            printf 'LIVE_HEALTH='; if curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null; then echo OK; else echo FAIL; fi
