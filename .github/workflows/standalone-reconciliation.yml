@@ -43,6 +43,15 @@ jobs:
             chmod 0700 "$AUDIT_ROOT"
             test -f "$ENV_FILE"
             test -f "$CREDENTIALS_FILE"
+            echo "DEPLOYED_BOOK_REVISION=$(git -C "$APP_DIR" rev-parse HEAD)"
+            if grep -Eq '^BOOKING_OPERATING_MODE=standalone([[:space:]]|$)' "$ENV_FILE"; then
+              echo "BOOKING_OPERATING_MODE=standalone"
+            else
+              echo "BOOKING_OPERATING_MODE=legacy"
+            fi
+            systemctl is-active --quiet aesthetic-book && echo "BOOK_SERVICE=active"
+            systemctl list-unit-files --no-legend | awk '$1 ~ /simplybook/i {print "SIMPLYBOOK_UNIT=" $1 " STATE=" $2}' || true
+            systemctl list-timers --all --no-legend | awk '$0 ~ /simplybook/i {print "SIMPLYBOOK_TIMER=" $1}' || true
             set -a
             source "$ENV_FILE"
             source "$CREDENTIALS_FILE"
