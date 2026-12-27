@@ -68,6 +68,32 @@ jobs:
                         elif key=='sync_state_counts':
                             print('SYNC_STATE_COUNTS='+str(value))
                     print('SOURCE_COUNTS='+str(d.get('source',{})))
+            import subprocess
+            enc=audit/'simplybook-export.json.enc'
+            if enc.is_file():
+                raw=json.loads(subprocess.check_output(['openssl','enc','-d','-aes-256-cbc','-pbkdf2','-iter','200000','-in',str(enc),'-pass','file:/root/.aesthetic-book-backup-key']))
+                def flag(row,key):
+                    v=row.get(key)
+                    return str(v) if str(v) in {'None','0','1','True','False','true','false','yes','no',''} else 'other'
+                print('SOURCE_FLAG_COMBINATIONS='+str(dict(Counter(tuple(flag(row,k) for k in ('is_confirm','is_cancelled','is_canceled')) for row in raw['bookings']))))
+            PY
+            set -a
+            source /etc/aesthetic-book.env
+            set +a
+            cd /opt/aesthetic-book/app
+            runuser -u aestheticbook --preserve-environment -- /opt/aesthetic-book/venv/bin/python - <<'PY'
+            import os
+            os.environ.setdefault('DJANGO_SETTINGS_MODULE','config.settings')
+            import django
+            django.setup()
+            from booking.models import Appointment
+            from django.utils import timezone
+            from collections import Counter
+            from django.db import connection, transaction
+            with transaction.atomic():
+                with connection.cursor() as c: c.execute('SET TRANSACTION READ ONLY')
+                rows=Appointment.objects.filter(starts_at__gt=timezone.now(),simplybook_sync_state__in=['blocked','queued','sending','review'])
+                print('FUTURE_UNRESOLVED_AGGREGATE='+str(dict(Counter((a.simplybook_sync_state,a.status,a.source,bool(a.simplybook_booking_id),bool(a.simplybook_event_id),bool(a.simplybook_client_id)) for a in rows))))
             PY
             printf 'BASELINE='; git -C /opt/aesthetic-book/app rev-parse HEAD
             printf 'SYNC_TIMER='; systemctl is-enabled aesthetic-simplybook-sync.timer || true
