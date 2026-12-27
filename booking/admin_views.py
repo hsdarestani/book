@@ -16,6 +16,7 @@ from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_loca
 from .models import Appointment, BlockedPeriod, Customer, Service, StaffMember
 from .notifications import appointment_snapshot, notify_admin_changed, notify_admin_deleted, notify_admin_source_changed
 from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS
+from .operating_mode import independent_mode
 from .simplybook_writeback import source_managed, source_editable, change_locked
 from .simplybook_calendar import CalendarSourceConflict, mutate_note, notes_enabled, source_revision, source_staff
 from . import views
@@ -746,7 +747,7 @@ def dashboard_proxy(request):
         allowed_statuses = {value for value, _ in Appointment.STATUS}
         old_day = clinic_localtime(appointment.starts_at).date()
         old_staff_id = appointment.staff_id
-        if source_managed(appointment):
+        if source_managed(appointment) and not independent_mode():
             success = False
             if status in {'confirmed', 'cancelled'}:
                 try:
@@ -815,7 +816,7 @@ def dashboard_proxy(request):
             return redirect('/verwaltung/buchungen/?notice=appointment-deleted')
         day = clinic_localtime(appointment.starts_at).date()
         staff_id = appointment.staff_id
-        if source_managed(appointment):
+        if source_managed(appointment) and not independent_mode():
             return redirect(_calendar_url(day=day, staff_id=staff_id, notice='appointment-edit-error'))
         notify_admin_deleted(appointment)
         appointment.delete()

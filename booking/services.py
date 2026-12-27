@@ -6,6 +6,7 @@ from django.db import transaction
 from django.utils import timezone
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_wall_time
 from .models import Appointment, BlockedPeriod, DailyAvailabilityOverride, ExternalSyncState, StaffMember, WorkingHour
+from .operating_mode import independent_mode
 
 LEAD_TIME = timedelta(hours=1)
 BOOKING_HORIZON_DAYS = 90
@@ -32,6 +33,8 @@ def available_slots(service, staff, day, *, step_minutes=15, exclude_appointment
     if not service.active or not service.bookable or not staff.active:
         return []
     if not staff.services.filter(pk=service.pk).exists():
+        return []
+    if independent_mode() and day.weekday() == 6:
         return []
     today = clinic_localdate()
     if day < today or (not staff_booking and day > today + timedelta(days=BOOKING_HORIZON_DAYS)):
@@ -149,7 +152,7 @@ def booking_source_availability(service, staff, day, end_day=None):
     """Fetch the vendor grid only for the active SimplyBook integration."""
     from .simplybook_outbound import SERVICE_MAP, integrated, public_availability_enabled, session, source_slots
 
-    if not public_availability_enabled() or not integrated(service, staff):
+    if independent_mode() or not public_availability_enabled() or not integrated(service, staff):
         return None
     return source_slots(session(), SERVICE_MAP[service.slug][0], day.isoformat(), (end_day or day).isoformat())
 

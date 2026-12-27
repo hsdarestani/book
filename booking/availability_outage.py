@@ -6,11 +6,13 @@ available_slots and the existing transactional create_appointment path.
 """
 from .models import DailyAvailabilityOverride, ExternalSyncState
 from .mobile_availability_cache import AvailabilityReadBusy, source_read_cooling_down, note_source_read_failure
-from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS, integrated, public_sync_enabled
+from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS, independent_mode, integrated, public_sync_enabled
 from .services import source_day
 
 
 def synchronized_days(service, staff, start, finish):
+    if independent_mode():
+        return set()
     if not (integrated(service, staff) and public_sync_enabled()):
         raise AvailabilityReadBusy('source_fallback_not_enabled')
     if not ExternalSyncState.objects.filter(source='simplybook', last_success_at__isnull=False).exists():
@@ -22,7 +24,7 @@ def synchronized_days(service, staff, start, finish):
 
 def booking_request_availability(service, staff, day, *, fetch):
     """Fresh source read unless already in cooldown; then known local day only."""
-    if not integrated(service, staff):
+    if independent_mode() or not integrated(service, staff):
         return source_day(fetch(service, staff, day), day), False
     if not public_sync_enabled():
         raise AvailabilityReadBusy('source_sync_not_enabled')

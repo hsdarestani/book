@@ -98,6 +98,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        if independent_mode():
+            self.stdout.write('SimplyBook calendar-note sync disabled in standalone mode.')
+            return
         suppressed = bool(options.get('suppress_conflict_alerts'))
         note_id = options.get('note_id')
         if note_id is not None and not 0 < note_id < 10**18:

@@ -21,6 +21,10 @@ class Command(BaseCommand):
     help = 'Process pending SimplyBook reservations and reconcile uncertain writes under the shared sync lock.'
 
     def handle(self, *args, **options):
+        from booking.operating_mode import independent_mode
+        if independent_mode():
+            self.stdout.write('SimplyBook outbound sync disabled in standalone mode.')
+            return
         if os.getenv('SIMPLYBOOK_OUTBOUND_ENABLED') != '1':
             return
         from booking.simplybook_outbound import ARIANE, RpcError, SyncConflict, session, sync_existing, reconcile_existing

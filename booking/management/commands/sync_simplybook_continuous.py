@@ -7,6 +7,7 @@ from django.db.models import Q
 
 from booking.emails import send_booking_emails, send_customer_booking_email
 from booking.models import Appointment, ExternalSyncState
+from booking.operating_mode import independent_mode
 from booking.notifications import (
     appointment_snapshot,
     notify_admin_created,
@@ -36,6 +37,9 @@ class Command(BaseCommand):
     help = "Continuously mirror SimplyBook into Book and notify only on real post-baseline changes."
 
     def handle(self, *args, **options):
+        if independent_mode():
+            self.stdout.write('SimplyBook continuous sync disabled in standalone mode.')
+            return
         call_command('sync_simplybook_outbound_only')
         state, _ = ExternalSyncState.objects.get_or_create(source=SOURCE)
         before = snapshots()
