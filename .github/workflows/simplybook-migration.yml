@@ -2,6 +2,15 @@ name: SimplyBook migration
 
 on:
   workflow_dispatch:
+    inputs:
+      run_production_import:
+        description: "Run the protected production SimplyBook import after the read-only reconciliation has passed"
+        required: true
+        default: "no"
+        type: choice
+        options:
+          - "no"
+          - "yes"
   schedule:
     - cron: '*/10 * * * *'
 
@@ -58,7 +67,7 @@ jobs:
         run: python manage.py simplybook_import --dry-run --backup /tmp/simplybook-raw-backup.json
 
   import-production:
-    if: contains(github.event.head_commit.message, '[simplybook-import]') && !contains(github.event.head_commit.message, '[simplybook-import-dry-run]')
+    if: (contains(github.event.head_commit.message, '[simplybook-import]') && !contains(github.event.head_commit.message, '[simplybook-import-dry-run]')) || (github.event_name == 'workflow_dispatch' && inputs.run_production_import == 'yes')
     runs-on: ubuntu-latest
     env:
       TARGET_SHA: ${{ github.sha }}
