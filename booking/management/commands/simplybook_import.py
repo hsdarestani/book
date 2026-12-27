@@ -338,7 +338,8 @@ class Command(BaseCommand):
                     if value and value not in text_parts: text_parts.append(value)
                 defaults={'customer':customer,'service':service,'staff':archive_provider,'starts_at':starts_at,'ends_at':ends_at,
                     'status':'confirmed' if as_bool(row.get('is_confirm')) else 'cancelled','source':'admin','notes_customer':'\n\n'.join(text_parts)[:3000],
-                    'returning_customer':counts.get(client_id,0)>1,'marketing_opt_in':False,'cancellation_terms_accepted':False,'privacy_accepted':False}
+                    'returning_customer':counts.get(client_id,0)>1,'marketing_opt_in':False,'cancellation_terms_accepted':False,'privacy_accepted':False,
+                    'simplybook_event_id':event_id,'simplybook_client_id':client_id}
                 # A booking created from Book retains its local UUID, request key,
                 # service, staff and patient. Only authoritative scheduling fields
                 # come back from SimplyBook. Never insert a second appointment.
