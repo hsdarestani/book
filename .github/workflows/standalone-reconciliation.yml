@@ -43,9 +43,13 @@ jobs:
             chmod 0700 "$AUDIT_ROOT"
             test -f "$ENV_FILE"
             test -f "$CREDENTIALS_FILE"
+            set -a
+            source "$ENV_FILE"
+            source "$CREDENTIALS_FILE"
+            set +a
             git -C "$APP_DIR" fetch --no-tags origin "$TARGET_SHA"
-            worktree="$(mktemp -d "$APP_ROOT/.standalone-reconcile.XXXXXXXX")"
-            raw="$AUDIT_ROOT/simplybook-export-$(date +%Y%m%d-%H%M%S).json"
+            worktree="$(mktemp -d /tmp/aesthetic-book-standalone-reconcile.XXXXXXXX)"
+            raw="$(mktemp /tmp/aesthetic-book-simplybook-export.XXXXXXXX.json)"
             encrypted="$raw.enc"
             report="$AUDIT_ROOT/reconciliation-$(date +%Y%m%d-%H%M%S).json"
             key=/root/.aesthetic-book-backup-key
@@ -57,12 +61,14 @@ jobs:
             fi
             git -C "$APP_DIR" worktree add --detach "$worktree" "$TARGET_SHA"
             chmod 0755 "$worktree"
-            runuser -u aestheticbook --preserve-environment -- bash -c "set -a; source '$ENV_FILE'; source '$CREDENTIALS_FILE'; set +a; cd '$worktree'; '$VENV/bin/python' manage.py simplybook_import --dry-run --strict --backup '$raw'"
+            chown -R aestheticbook:aestheticbook "$worktree"
+            chown aestheticbook:aestheticbook "$raw"
+            runuser -u aestheticbook --preserve-environment -- bash -c "cd '$worktree'; '$VENV/bin/python' manage.py simplybook_import --dry-run --strict --backup '$raw'"
             openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$raw" -out "$encrypted" -pass file:"$key"
             chown root:root "$encrypted"
             chmod 0600 "$encrypted"
             rm -f -- "$raw"
-            runuser -u aestheticbook --preserve-environment -- bash -c "set -a; source '$ENV_FILE'; source '$CREDENTIALS_FILE'; set +a; cd '$worktree'; '$VENV/bin/python' manage.py standalone_reconcile" | tee "$report"
+            runuser -u aestheticbook --preserve-environment -- bash -c "cd '$worktree'; '$VENV/bin/python' manage.py standalone_reconcile" | tee "$report"
             chown root:root "$report"
             chmod 0600 "$report"
             echo "STANDALONE_RECONCILIATION_REPORT=$report"
