@@ -81,20 +81,33 @@ jobs:
             source /etc/aesthetic-book.env
             set +a
             cd /opt/aesthetic-book/app
-            runuser -u aestheticbook --preserve-environment -- /opt/aesthetic-book/venv/bin/python - <<'PY'
-            import os
+            audit_path=$(find /opt/aesthetic-book/private/standalone-cutovers -mindepth 1 -maxdepth 1 -type d | sort | tail -1)
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$audit_path/simplybook-export.json.enc" -pass file:/root/.aesthetic-book-backup-key | runuser -u aestheticbook --preserve-environment -- /opt/aesthetic-book/venv/bin/python -c "$(cat <<'PY'
+            import os, sys, json
+            from zoneinfo import ZoneInfo
+            from datetime import timedelta
+            raw=json.load(sys.stdin)
             os.environ.setdefault('DJANGO_SETTINGS_MODULE','config.settings')
             import django
             django.setup()
             from booking.models import Appointment
             from django.utils import timezone
             from collections import Counter
+            from booking.management.commands.simplybook_import import parse_source_datetime
             from django.db import connection, transaction
             with transaction.atomic():
                 with connection.cursor() as c: c.execute('SET TRANSACTION READ ONLY')
                 rows=Appointment.objects.filter(starts_at__gt=timezone.now(),simplybook_sync_state__in=['blocked','queued','sending','review'])
                 print('FUTURE_UNRESOLVED_AGGREGATE='+str(dict(Counter((a.simplybook_sync_state,a.status,a.source,bool(a.simplybook_booking_id),bool(a.simplybook_event_id),bool(a.simplybook_client_id)) for a in rows))))
+                tz=ZoneInfo((raw.get('timezone') or {}).get('timezone') or 'Europe/Berlin')
+                counts=Counter()
+                for a in rows:
+                    candidates=[r for r in raw['bookings'] if parse_source_datetime(r.get('start_date'),tz)==a.starts_at]
+                    exact=[r for r in candidates if a.simplybook_event_id and a.simplybook_client_id and str(r.get('event_id') or '')==str(a.simplybook_event_id) and str(r.get('client_id') or '')==str(a.simplybook_client_id)]
+                    counts[(a.simplybook_sync_state,a.status,len(candidates),len(exact),sum(str(r.get('is_confirm'))=='1' for r in exact))]+=1
+                print('UNRESOLVED_SOURCE_MATCH_AGGREGATE='+str(dict(counts)))
             PY
+            )"
             printf 'BASELINE='; git -C /opt/aesthetic-book/app rev-parse HEAD
             printf 'SYNC_TIMER='; systemctl is-enabled aesthetic-simplybook-sync.timer || true
             printf 'LIVE_HEALTH='; if curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null; then echo OK; else echo FAIL; fi
