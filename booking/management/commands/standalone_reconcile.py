@@ -8,10 +8,37 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from booking.models import Appointment, DailyAvailabilityOverride, SimplyBookClientLink, StaffMember, Service
-from booking.management.commands.simplybook_import import (ADMIN_URL, LOGIN_URL, _cancelled_without_source_clients, parse_source_datetime, rpc)
+from booking.management.commands.simplybook_import import (ADMIN_URL, LOGIN_URL, _cancelled_without_source_clients, as_bool, parse_source_datetime, rpc)
 
 
 BERLIN = ZoneInfo('Europe/Berlin')
+
+
+def source_booking_status(row):
+    # The actual getBookings payload supplies is_confirm, not is_cancelled.
+    # Keep explicit cancellation flags authoritative when a source supplies them.
+    if as_bool(row.get('is_cancelled', row.get('is_canceled', ''))):
+        return 'cancelled'
+    return 'confirmed' if as_bool(row.get('is_confirm')) else 'cancelled'
+
+
+def proven_local_only(item, source_starts, future_source_identities):
+    """Preserve native status and audit state; never clear ambiguous vendor links."""
+    if item.simplybook_booking_id or (item.idempotency_key or '').startswith('simplybook-'):
+        return False
+    event = str(item.simplybook_event_id or '')
+    client = str(item.simplybook_client_id or '')
+    if item.simplybook_sync_state == 'blocked' and item.status == 'new':
+        return (
+            item.source in {'web', 'admin', 'app'} and not event and not client
+            and item.starts_at not in source_starts
+        )
+    if item.simplybook_sync_state == 'review' and item.status == 'cancelled':
+        return (
+            item.source in {'web', 'admin', 'app'} and bool(event and client)
+            and (event, client) not in future_source_identities
+        )
+    return False
 
 
 class Command(BaseCommand):
@@ -80,8 +107,7 @@ class Command(BaseCommand):
             item = rows[0]
             start = parse_source_datetime(remote.get('start_date'), source_tz)
             end = parse_source_datetime(remote.get('end_date'), source_tz)
-            remote_cancelled = str(remote.get('is_cancelled', remote.get('is_canceled', ''))).strip().lower() in {'1', 'true', 'yes', 'on'}
-            expected_status = 'cancelled' if remote_cancelled else 'confirmed'
+            expected_status = source_booking_status(remote)
             reasons = []
             if start and item.starts_at != start:
                 reasons.append('start')
@@ -102,12 +128,27 @@ class Command(BaseCommand):
             for item in local
             if item.simplybook_sync_state in {'blocked', 'queued', 'sending', 'review'}
         ]
-        future_unresolved = [
-            str(item.simplybook_booking_id or item.idempotency_key)
-            for item in local
-            if item.starts_at > timezone.now()
-            and item.simplybook_sync_state in {'blocked', 'queued', 'sending', 'review'}
-        ]
+        now = timezone.now()
+        source_starts = set()
+        future_source_identities = set()
+        for row in bookings:
+            parsed = parse_source_datetime(row.get('start_date'), source_tz)
+            if parsed is None:
+                # An incomplete source must never establish vendor absence.
+                raise CommandError('Source booking has no parseable start time; reconciliation refused.')
+            source_starts.add(parsed)
+            if parsed > now:
+                future_source_identities.add((str(row.get('event_id') or ''), str(row.get('client_id') or '')))
+        future_unresolved = []
+        proven_native = []
+        for item in local:
+            if item.starts_at <= now or item.simplybook_sync_state not in {'blocked', 'queued', 'sending', 'review'}:
+                continue
+            identity = str(item.simplybook_booking_id or item.idempotency_key)
+            if proven_local_only(item, source_starts, future_source_identities):
+                proven_native.append(identity)
+            else:
+                future_unresolved.append(identity)
 
         payload = {
             'source': {
@@ -133,6 +174,7 @@ class Command(BaseCommand):
                 'sync_state_counts': state_counts,
                 'unresolved_booking_ids': sorted(unresolved),
                 'future_unresolved_booking_ids': sorted(future_unresolved),
+                'proven_native_only_future_booking_ids': sorted(proven_native),
             },
         }
         self.stdout.write('STANDALONE_RECONCILIATION_JSON=' + json.dumps(payload, sort_keys=True, ensure_ascii=False))
