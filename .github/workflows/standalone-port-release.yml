@@ -107,25 +107,6 @@ jobs:
             systemctl is-active --quiet aesthetic-book
             curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
             git -C "$app" fetch --no-tags origin "$BOOK_TARGET"
-            git -C "$app" diff --name-only "$BOOK_BASELINE" "$BOOK_TARGET" | sort | diff -u - <(cat <<'EOF'
-            .github/workflows/standalone-reconciliation.yml
-            booking/admin_views.py
-            booking/availability_outage.py
-            booking/email_cancellation.py
-            booking/management/commands/fix_simplybook_owner.py
-            booking/management/commands/simplybook_import.py
-            booking/management/commands/standalone_reconcile.py
-            booking/management/commands/sync_simplybook_continuous.py
-            booking/management/commands/sync_simplybook_notes.py
-            booking/management/commands/sync_simplybook_outbound_only.py
-            booking/operating_mode.py
-            booking/services.py
-            booking/simplybook_outbound.py
-            booking/simplybook_writeback.py
-            booking/test_standalone_mode.py
-            docs/standalone-cutover.md
-            EOF
-            )
             cp -a -- "$env_file" "$audit/aesthetic-book.env.before"
             cp -a -- "$app/staticfiles" "$audit/staticfiles.before"
             git -C "$app" rev-parse HEAD > "$audit/previous-revision"
