@@ -89,6 +89,7 @@ jobs:
             units_changed=0
             mode_switched=0
             code_switched=0
+            preserved_files=(static/booking/app.js static/booking/meta-pageview.js templates/booking/index.html)
             umask 077
             install -d -m 0700 "$backups" "$audit_root" "$audit"
             original_branch="$(git -C "$app" symbolic-ref --quiet --short HEAD || true)"
@@ -101,6 +102,9 @@ jobs:
                 fi
                 if (( code_switched )); then
                   (umask 022; git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_BASELINE") || true
+                  if [[ -s "$audit/preserved-files.sha256" ]]; then
+                    (cd "$app"; sha256sum --check "$audit/preserved-files.sha256") || echo "BOOK_LOCAL_EDITS_REVIEW_REQUIRED"
+                  fi
                   if [[ -d "$audit/staticfiles.before" ]]; then
                     rm -rf -- "$app/staticfiles"
                     cp -a -- "$audit/staticfiles.before" "$app/staticfiles"
@@ -138,7 +142,21 @@ jobs:
             exec 9>"$backups/release.lock"
             flock -n 9
             test "$(git -C "$app" rev-parse HEAD)" = "$BOOK_BASELINE"
-            test -z "$(git -C "$app" status --porcelain --untracked-files=no)"
+            # Preserve the three independently audited production-only website changes.
+            # No staged or unexpected tracked edits are permitted.
+            git -C "$app" diff --cached --quiet
+            printf ' M %s\n' "${preserved_files[@]}" | LC_ALL=C sort > "$audit/expected-local-edits"
+            git -C "$app" status --porcelain --untracked-files=no | LC_ALL=C sort > "$audit/actual-local-edits"
+            diff -u "$audit/expected-local-edits" "$audit/actual-local-edits"
+            for file in "${preserved_files[@]}"; do
+              test -f "$app/$file" && test ! -L "$app/$file"
+            done
+            (cd "$app"; sha256sum -- "${preserved_files[@]}") > "$audit/preserved-files.sha256"
+            install -d -m 0700 "$audit/preserved-files"
+            for file in "${preserved_files[@]}"; do
+              install -d -m 0700 "$audit/preserved-files/$(dirname "$file")"
+              cp -a -- "$app/$file" "$audit/preserved-files/$file"
+            done
             test -f "$env_file" && test ! -L "$env_file"
             test -f "$credentials_file" && test ! -L "$credentials_file"
             systemctl is-active --quiet aesthetic-book
@@ -163,6 +181,8 @@ jobs:
               'booking/test_standalone_mode.py' \
               'docs/standalone-cutover.md' | LC_ALL=C sort > "$audit/allowed-files"
             diff -u "$audit/allowed-files" "$audit/changed-files"
+            git -C "$app" diff --quiet "$BOOK_BASELINE" "$BOOK_TARGET" -- "${preserved_files[@]}"
+            (cd "$app"; sha256sum --check "$audit/preserved-files.sha256")
             cp -a -- "$env_file" "$audit/aesthetic-book.env.before"
             cp -a -- "$app/staticfiles" "$audit/staticfiles.before"
             git -C "$app" rev-parse HEAD > "$audit/previous-revision"
@@ -222,6 +242,8 @@ jobs:
             echo "BOOK_DATABASE_BACKUP_VERIFIED=encrypted_roundtrip_isolated_restore appointments=$restored_count"
             code_switched=1
             (umask 022; git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_TARGET")
+            (cd "$app"; sha256sum --check "$audit/preserved-files.sha256")
+            echo "BOOK_PRODUCTION_LOCAL_EDITS_PRESERVED=3"
             runuser -u aestheticbook --preserve-environment -- bash -c "umask 022; cd '$app'; /opt/aesthetic-book/venv/bin/python manage.py collectstatic --noinput"
             systemctl restart aesthetic-book
             for attempt in {1..12}; do
@@ -308,6 +330,7 @@ jobs:
             curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
             grep -Eq '^BOOKING_OPERATING_MODE=standalone([[:space:]]|$)' "$env_file"
             test "$(git -C "$app" rev-parse HEAD)" = "$BOOK_TARGET"
+            (cd "$app"; sha256sum --check "$audit/preserved-files.sha256")
             echo "BOOK_STANDALONE_CUTOVER_DEPLOYED=$BOOK_TARGET"
             echo "BOOK_STANDALONE_BACKUP=$encrypted"
             echo "BOOK_STANDALONE_AUDIT=$audit"
