@@ -8,6 +8,7 @@ from .clinical_time import add_elapsed, clinic_localtime
 from .models import Appointment, BlockedPeriod, SimplyBookClientLink
 from .simplybook_outbound import (
     ARIANE, SERVICE_MAP, SOURCE_AVAILABILITY_ERRORS, UNIT_ID, SyncConflict, _same_booking,
+    independent_mode,
     _verify_availability, _verify_readback, as_bool, session,
 )
 
@@ -25,6 +26,12 @@ def source_managed(item):
 
 
 def source_editable(item):
+    if independent_mode():
+        return bool(
+            item.starts_at > timezone.now()
+            and item.status in {'new', 'confirmed'}
+            and source_managed(item)
+        )
     return (os.getenv('SIMPLYBOOK_ADMIN_WRITEBACK_ENABLED', '').lower() == 'true'
             and item.staff.display_name == ARIANE and item.starts_at > timezone.now()
             and item.status == 'confirmed' and item.simplybook_sync_state in {'', 'linked'}
@@ -90,6 +97,37 @@ def change_locked(item, *, starts_at=None, cancel=False, call=None):
     """
     if not source_editable(item):
         raise SyncConflict('source_booking_not_editable')
+    if independent_mode():
+        if cancel:
+            item.status = 'cancelled'
+            item.save(update_fields=['status', 'updated_at'])
+            return True
+        if starts_at is None or starts_at <= timezone.now():
+            raise SyncConflict('source_slot_unavailable')
+        if starts_at == item.starts_at:
+            return True
+        from .services import available_slots
+        target_end = add_elapsed(starts_at, item.reserved_duration)
+        local_slots = available_slots(
+            item.service,
+            item.staff,
+            clinic_localtime(starts_at).date(),
+            exclude_appointment_id=item.public_id,
+            reserved_duration=item.reserved_duration,
+        )
+        if starts_at not in local_slots:
+            raise SyncConflict('local_interval_unavailable')
+        item.starts_at, item.ends_at = starts_at, target_end
+        item.reminder_24h_sent_at = None
+        item.reminder_1h_sent_at = None
+        item.reminder_1h_admin_email_sent_at = None
+        item.reminder_1h_admin_push_sent_at = None
+        item.save(update_fields=[
+            'starts_at', 'ends_at', 'updated_at', 'reminder_24h_sent_at',
+            'reminder_1h_sent_at', 'reminder_1h_admin_email_sent_at',
+            'reminder_1h_admin_push_sent_at',
+        ])
+        return True
     remote_id = source_id(item)
     event, client = _identity(item)
     call = call or session()

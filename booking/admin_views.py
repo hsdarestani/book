@@ -15,7 +15,7 @@ from django.views.decorators.http import require_http_methods
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_localtime, parse_clinic_wall_time
 from .models import Appointment, BlockedPeriod, Customer, Service, StaffMember
 from .notifications import appointment_snapshot, notify_admin_changed, notify_admin_deleted
-from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS
+from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS, independent_mode
 from .simplybook_writeback import source_managed, source_editable, change_locked
 from . import views
 
@@ -684,7 +684,7 @@ def dashboard_proxy(request):
         allowed_statuses = {value for value, _ in Appointment.STATUS}
         old_day = clinic_localtime(appointment.starts_at).date()
         old_staff_id = appointment.staff_id
-        if source_managed(appointment):
+        if source_managed(appointment) and not independent_mode():
             success = False
             if status in {'confirmed', 'cancelled'}:
                 try:

@@ -11,6 +11,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from booking.models import BlockedPeriod, StaffMember
+from booking.operating_mode import independent_mode
 from booking.block_conflict_alerts import (
     enqueue_block_conflicts, process_pending_block_conflict_alerts, resolve_block_conflicts,
 )
@@ -111,6 +112,9 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args, **options):
+        if independent_mode():
+            self.stdout.write('SimplyBook calendar-note sync disabled in standalone mode.')
+            return
         company = (os.environ.get('SIMPLYBOOK_COMPANY_LOGIN') or '').strip()
         login = (os.environ.get('SIMPLYBOOK_USER_LOGIN') or '').strip()
         password = (os.environ.get('SIMPLYBOOK_USER_PASSWORD') or '').strip()
