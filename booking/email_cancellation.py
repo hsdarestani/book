@@ -17,6 +17,7 @@ from django.views.decorators.http import require_http_methods
 
 from .models import Appointment
 from .notifications import _post_internal, notify_customer_cancelled
+from .simplybook_outbound import independent_mode
 
 logger = logging.getLogger(__name__)
 EMAIL_CANCEL_SALT = 'aesthetic-book-email-cancel-v1'
@@ -93,7 +94,7 @@ def cancel_from_email(request, appointment_id):
     # only our local mirror would make the importer restore the booking and
     # create contradictory cancellation messages. Never offer email-only
     # cancellation on a source-managed appointment.
-    if (item.idempotency_key or '').startswith('simplybook-'):
+    if (item.idempotency_key or '').startswith('simplybook-') and not independent_mode():
         return _render(
             request, item,
             message='Dieser Termin wurde über SimplyBook gebucht. Bitte kontaktiere die Praxis für die Stornierung.',

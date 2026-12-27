@@ -2,6 +2,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from booking.models import Appointment, DailyAvailabilityOverride, Service, StaffMember
+from booking.operating_mode import independent_mode
 
 
 class Command(BaseCommand):
@@ -9,6 +10,9 @@ class Command(BaseCommand):
 
     @transaction.atomic
     def handle(self, *args, **options):
+        if independent_mode():
+            self.stdout.write('SimplyBook ownership repair disabled in standalone mode.')
+            return
         ariane = StaffMember.objects.filter(display_name='Frau Ariane Regaei').order_by('pk').first()
         if ariane is None:
             raise CommandError('Frau Ariane Regaei was not found; refusing to change SimplyBook ownership.')

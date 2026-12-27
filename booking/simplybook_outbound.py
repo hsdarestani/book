@@ -14,9 +14,11 @@ from pathlib import Path
 from datetime import UTC, timedelta
 from django.db import models, transaction
 from django.utils import timezone
+from django.conf import settings
 from .clinical_time import CLINIC_TZ, parse_appointment_start, parse_clinic_wall_time
 from .models import Appointment, SimplyBookClientLink
 from .customer_identity import normalize_name, normalize_email, normalize_phone
+from .operating_mode import independent_mode
 from .management.commands.simplybook_import import rpc, LOGIN_URL, ADMIN_URL, RpcError, as_bool
 
 logger = logging.getLogger(__name__)
@@ -262,11 +264,13 @@ def patient_booking_answers(customer, *, now=None):
 
 
 def public_sync_enabled():
-    return os.getenv('SIMPLYBOOK_OUTBOUND_ENABLED') == '1'
+    return not independent_mode() and os.getenv('SIMPLYBOOK_OUTBOUND_ENABLED') == '1'
 
 
 def public_availability_enabled():
-    return public_sync_enabled() or os.getenv('SIMPLYBOOK_AVAILABILITY_ENABLED') == '1'
+    return not independent_mode() and (
+        public_sync_enabled() or os.getenv('SIMPLYBOOK_AVAILABILITY_ENABLED') == '1'
+    )
 
 
 def source_slots(call, event, day, end_day, exclude_source_id=None):

@@ -13,6 +13,7 @@ from django.utils import timezone
 
 from booking.customer_identity import find_customer, normalize_email, normalize_name, normalize_phone
 from booking.models import Appointment, Customer, DailyAvailabilityOverride, Service, StaffMember, SimplyBookClientLink
+from booking.operating_mode import independent_mode
 
 LOGIN_URL = 'https://user-api.simplybook.me/login'
 ADMIN_URL = 'https://user-api.simplybook.me/admin'
@@ -104,6 +105,8 @@ class Command(BaseCommand):
         parser.add_argument('--strict', action='store_true', help='Rollback all writes if any source booking cannot be imported.')
 
     def handle(self, *args, **options):
+        if independent_mode():
+            raise CommandError('SimplyBook import is disabled while BOOKING_OPERATING_MODE=standalone.')
         company = (os.environ.get('SIMPLYBOOK_COMPANY_LOGIN') or '').strip()
         user = (os.environ.get('SIMPLYBOOK_USER_LOGIN') or '').strip()
         credential = (os.environ.get('SIMPLYBOOK_API_USER_KEY') or os.environ.get('SIMPLYBOOK_USER_PASSWORD') or '').strip()
