@@ -84,6 +84,8 @@ jobs:
             stage="$(mktemp -d /tmp/aesthetic-book-cutover.XXXXXXXX)"
             raw=""
             db_raw=""
+            restore_root=""
+            pg_bindir=""
             units_changed=0
             mode_switched=0
             code_switched=0
@@ -119,6 +121,12 @@ jobs:
                 else
                   echo "BOOK_STANDALONE_ROLLBACK_NEEDS_ATTENTION=$BOOK_BASELINE"
                 fi
+              fi
+              if [[ -n "$restore_root" && -d "$restore_root" ]]; then
+                if [[ -n "$pg_bindir" ]] && runuser -u aestheticbook -- "$pg_bindir/pg_ctl" -D "$restore_root/data" status >/dev/null 2>&1; then
+                  runuser -u aestheticbook -- "$pg_bindir/pg_ctl" -D "$restore_root/data" -m fast -w stop >/dev/null 2>&1 || { echo "ISOLATED_RESTORE_CLEANUP_NEEDS_ATTENTION"; exit "$rc"; }
+                fi
+                rm -rf -- "$restore_root"
               fi
               [[ -z "$raw" ]] || rm -f -- "$raw"
               [[ -z "$db_raw" ]] || rm -f -- "$db_raw"
@@ -196,9 +204,22 @@ jobs:
             openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$audit/postgres.dump.enc" -pass file:"$key" | cmp -s "$db_raw" -
             pg_restore --list "$db_raw" > "$audit/postgres-restore-list"
             test -s "$audit/postgres-restore-list"
+            pg_bindir="$(pg_config --bindir)"
+            test -x "$pg_bindir/initdb" && test -x "$pg_bindir/pg_ctl"
+            restore_root="$(mktemp -d /tmp/aesthetic-book-restore.XXXXXXXX)"
+            chown aestheticbook:aestheticbook "$restore_root"
+            # Separate local-only PostgreSQL instance; never connect restore to the production cluster.
+            runuser -u aestheticbook -- env -i PATH="$pg_bindir:/usr/bin:/bin" HOME="$restore_root" LANG=C "$pg_bindir/initdb" -D "$restore_root/data" -A trust --no-locale >"$audit/isolated-restore.log" 2>&1
+            runuser -u aestheticbook -- env -i PATH="$pg_bindir:/usr/bin:/bin" HOME="$restore_root" LANG=C "$pg_bindir/pg_ctl" -D "$restore_root/data" -l "$restore_root/postgres.log" -o "-h '' -k $restore_root -p 55439" -w start >>"$audit/isolated-restore.log" 2>&1
+            runuser -u aestheticbook -- env -i PATH="$pg_bindir:/usr/bin:/bin" HOME="$restore_root" LANG=C "$pg_bindir/pg_restore" -h "$restore_root" -p 55439 -U aestheticbook -d postgres --exit-on-error --no-owner --no-privileges "$db_raw" >>"$audit/isolated-restore.log" 2>&1
+            restored_count="$(runuser -u aestheticbook -- env -i PATH="$pg_bindir:/usr/bin:/bin" HOME="$restore_root" LANG=C "$pg_bindir/psql" -X -h "$restore_root" -p 55439 -U aestheticbook -d postgres -At -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM booking_appointment')"
+            [[ "$restored_count" =~ ^[0-9]+$ ]] && test "$restored_count" -gt 0
+            runuser -u aestheticbook -- "$pg_bindir/pg_ctl" -D "$restore_root/data" -m fast -w stop >>"$audit/isolated-restore.log" 2>&1
+            rm -rf -- "$restore_root"
+            restore_root=""
             rm -f -- "$db_raw"
             db_raw=""
-            echo "BOOK_DATABASE_BACKUP_VERIFIED=encrypted_roundtrip_and_archive_list"
+            echo "BOOK_DATABASE_BACKUP_VERIFIED=encrypted_roundtrip_isolated_restore appointments=$restored_count"
             code_switched=1
             (umask 022; git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_TARGET")
             runuser -u aestheticbook --preserve-environment -- bash -c "umask 022; cd '$app'; /opt/aesthetic-book/venv/bin/python manage.py collectstatic --noinput"
