@@ -8,7 +8,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
 from booking.models import Appointment, DailyAvailabilityOverride, SimplyBookClientLink, StaffMember, Service
-from booking.management.commands.simplybook_import import ADMIN_URL, LOGIN_URL, parse_source_datetime, rpc
+from booking.management.commands.simplybook_import import (ADMIN_URL, LOGIN_URL, _cancelled_without_source_clients, parse_source_datetime, rpc)
 
 
 BERLIN = ZoneInfo('Europe/Berlin')
@@ -53,6 +53,8 @@ class Command(BaseCommand):
         source_ids = [value for value, _row in source_rows]
         source_id_counts = Counter(source_ids)
         source_by_id = {value: row for value, row in source_rows}
+        cancelled_tombstones = _cancelled_without_source_clients(clients, bookings, headers)
+        cancelled_source_ids = {identity[0] for identity in cancelled_tombstones}
 
         local = list(Appointment.objects.select_related('service', 'staff'))
         local_by_id = {}
@@ -63,7 +65,7 @@ class Command(BaseCommand):
             if stable:
                 local_by_id.setdefault(stable, []).append(item)
 
-        source_set = set(source_ids)
+        source_set = set(source_ids) - cancelled_source_ids
         local_set = set(local_by_id)
         missing_local = sorted(source_set - local_set)
         local_only = sorted(local_set - source_set)
@@ -123,6 +125,7 @@ class Command(BaseCommand):
             },
             'reconciliation': {
                 'missing_local_booking_ids': missing_local,
+                'cancelled_without_local_record_booking_ids': sorted(cancelled_source_ids),
                 'local_only_booking_ids': local_only,
                 'duplicate_source_booking_ids': duplicate_source,
                 'duplicate_local_booking_ids': duplicate_local,
