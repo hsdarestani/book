@@ -69,6 +69,12 @@
             </a>
             {% endfor %}
 
+            {% for buffer in day.buffers %}
+            <div class="sb-calendar-buffer" style="top:{{ buffer.top }}%;height:{{ buffer.height }}%;" aria-label="Pufferzeit {{ buffer.start|date:'H:i' }} bis {{ buffer.end|date:'H:i' }}, {{ buffer.duration }} Minuten">
+              <strong>Pufferzeit</strong><small>{{ buffer.start|date:"H:i" }}–{{ buffer.end|date:"H:i" }} · {{ buffer.duration }} Min.</small>
+            </div>
+            {% endfor %}
+
             {% for block in day.blocks %}
             <div class="sb-calendar-block is-{{ block.kind }}" style="top:{{ block.top }}%;height:{{ block.height }}%;">
               <strong>{{ block.label }}</strong>

@@ -382,6 +382,20 @@
     return node;
   }
 
+  function createBufferNode(data) {
+    const node = document.createElement('div');
+    node.className = 'sb-calendar-buffer';
+    node.style.top = `${data.top}%`;
+    node.style.height = `${data.height}%`;
+    node.setAttribute('aria-label', `Pufferzeit ${data.start} bis ${data.end}, ${data.duration_minutes} Minuten`);
+    const label = document.createElement('strong');
+    label.textContent = data.label || 'Pufferzeit';
+    const time = document.createElement('small');
+    time.textContent = `${data.start}–${data.end} · ${data.duration_minutes} Min.`;
+    node.append(label, time);
+    return node;
+  }
+
   function dateLabels(dateValue) {
     const date = parseIsoDate(dateValue);
     if (!date) return null;
@@ -452,6 +466,7 @@
     dayNode.classList.toggle('is-today', Boolean(data.is_today));
     track.replaceChildren();
     (data.appointments || []).forEach((item) => track.appendChild(createAppointmentNode(item)));
+    (data.buffers || []).forEach((item) => track.appendChild(createBufferNode(item)));
     (data.blocks || []).forEach((item) => track.appendChild(createBlockNode(item)));
     renderWorkingSegments(dayNode, data);
     syncDateControls(data.date);
@@ -617,7 +632,7 @@
     document.querySelectorAll('.sb-day-track').forEach((track) => {
       // Blocks and notes must participate too: a long OP block must not
       // conceal an overlapping appointment or another calendar item.
-      const events = [...track.querySelectorAll('.sb-calendar-event, .sb-calendar-block')]
+      const events = [...track.querySelectorAll('.sb-calendar-event, .sb-calendar-block, .sb-calendar-buffer')]
         .map((node) => {
           const top = Number.parseFloat(node.style.top) || 0;
           const height = Number.parseFloat(node.style.height) || 0;

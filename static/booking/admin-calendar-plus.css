@@ -122,10 +122,12 @@ html{scroll-behavior:auto!important}
   color:#3f3217!important;
 }
 .sb-calendar-pro .sb-calendar-block.is-note{
-  background:#fff0ad!important;
-  border-color:#e5cf75!important;
+  background:#fff7bf!important;
+  border-color:#e9d66d!important;
   color:#594b21!important;
 }
+.sb-calendar-pro .sb-calendar-buffer{position:absolute;left:6px;right:6px;z-index:2;box-sizing:border-box;pointer-events:none;overflow:hidden;border:1px dashed #c9822b;background:repeating-linear-gradient(135deg,#ffe0a6 0 6px,#ffd18a 6px 12px);color:#6a3e16;border-radius:6px;padding:3px 7px;font-size:10px;line-height:1.15}
+.sb-calendar-pro .sb-calendar-buffer strong,.sb-calendar-pro .sb-calendar-buffer small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.sb-calendar-pro .sb-calendar-buffer small{font-size:9px;margin-top:2px}
 
 /* Day navigation is a page change, not a visual transition. Prevent the old
    anchor/smooth-scroll effect and any inherited calendar motion. */
