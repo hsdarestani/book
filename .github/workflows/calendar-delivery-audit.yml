@@ -1,0 +1,37 @@
+name: Read-only calendar delivery audit
+on:
+  push:
+    branches: [ops/calendar-p0-delivery-audit]
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          script: |
+            set -euo pipefail
+            cd /opt/aesthetic-book/app
+            git rev-parse HEAD
+            systemctl list-unit-files --no-legend | grep -Ei 'aesthetic.*(alert|cancel|reconcil)' || true
+            grep -rl 'reconcile_mobile_cancellations' /etc/cron* /var/spool/cron /etc/systemd/system /opt/aesthetic-book/*.sh 2>/dev/null || true
+            set -a
+            source /etc/aesthetic-book.env
+            set +a
+            runuser -u aestheticbook --preserve-environment -- /opt/aesthetic-book/venv/bin/python manage.py shell -c '
+            from booking.models import Appointment, ExternalSyncState, MobileStaffCancellation
+            from booking.simplybook_calendar import WRITE_STATE
+            from django.utils import timezone
+            from django.db.models import Count
+            print("pending vendor calendar",any(i.metadata.get("pending") for i in ExternalSyncState.objects.filter(source=WRITE_STATE)))
+            print("pending attempts",list(MobileStaffCancellation.objects.filter(completed_at__isnull=True).values("attempts").annotate(n=Count("pk"))))
+            print("active review count",Appointment.objects.filter(status__in=["new","confirmed"],starts_at__gte=timezone.now(),simplybook_sync_state="review").count())
+            '
