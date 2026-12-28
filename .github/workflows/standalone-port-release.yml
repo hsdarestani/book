@@ -28,8 +28,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  BOOK_BASELINE: d376ae28f08a36e983000d803aa639586ed1ae06
-  BOOK_TARGET: b6e6bafc2548823e6315832bef004ed8db7e991f
+  BOOK_BASELINE: b6e6bafc2548823e6315832bef004ed8db7e991f
+  BOOK_TARGET: c3e804d38a98ca7ae9785acd95b6616272deffce
 
 jobs:
   rehearse:
@@ -161,12 +161,23 @@ jobs:
             test -f "$credentials_file" && test ! -L "$credentials_file"
             systemctl is-active --quiet aesthetic-book
             curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
-            git -C "$app" fetch --no-tags origin "$BOOK_TARGET"
-            git -C "$app" merge-base --is-ancestor "$BOOK_BASELINE" "$BOOK_TARGET"
+            git -C "$app" fetch --no-tags origin main "$BOOK_TARGET"
+            test "$(git -C "$app" rev-parse origin/main)" = "$BOOK_TARGET"
             git -C "$app" diff --name-only "$BOOK_BASELINE" "$BOOK_TARGET" | LC_ALL=C sort > "$audit/changed-files"
-            printf '%s\n' '.github/workflows/standalone-reconciliation.yml' \
+            printf '%s\n' \
+              '.github/workflows/book-admin-batch.yml' \
+              '.github/workflows/ci-deploy.yml' \
+              '.github/workflows/simplybook-migration.yml' \
+              '.github/workflows/standalone-port-release.yml' \
+              '.github/workflows/standalone-reconciliation.yml' \
+              'booking/admin.py' \
               'booking/admin_views.py' \
+              'booking/api.py' \
+              'booking/app_admin_api.py' \
+              'booking/app_admin_middleware.py' \
+              'booking/app_management_views.py' \
               'booking/availability_outage.py' \
+              'booking/calendar_admin_api.py' \
               'booking/email_cancellation.py' \
               'booking/management/commands/fix_simplybook_owner.py' \
               'booking/management/commands/simplybook_import.py' \
@@ -174,15 +185,63 @@ jobs:
               'booking/management/commands/sync_simplybook_continuous.py' \
               'booking/management/commands/sync_simplybook_notes.py' \
               'booking/management/commands/sync_simplybook_outbound_only.py' \
+              'booking/mobile_api.py' \
+              'booking/mobile_availability_cache.py' \
+              'booking/mobile_staff_api.py' \
+              'booking/notifications.py' \
               'booking/operating_mode.py' \
+              'booking/push_summary_views.py' \
               'booking/services.py' \
               'booking/simplybook_outbound.py' \
               'booking/simplybook_writeback.py' \
+              'booking/test_availability_outage.py' \
+              'booking/test_doctor_read_only.py' \
+              'booking/test_fast_calendar_and_login.py' \
+              'booking/test_full_surface_regression.py' \
+              'booking/test_goae_draft_browser.py' \
+              'booking/test_mobile_availability_cache.py' \
+              'booking/test_mobile_staff_workspace.py' \
+              'booking/test_push_summary_views.py' \
+              'booking/test_simplybook_outbound.py' \
               'booking/test_simplybook_sync_integrity.py' \
               'booking/test_standalone_mode.py' \
-              'docs/standalone-cutover.md' | LC_ALL=C sort > "$audit/allowed-files"
+              'booking/tests.py' \
+              'booking/urls.py' \
+              'booking/views.py' \
+              'config/settings.py' \
+              'docs/standalone-cutover.md' \
+              'scripts/book_admin_web_release.sh' \
+              'scripts/book_admin_web_scope.txt' \
+              'scripts/book_phase_a_release.sh' \
+              'scripts/book_phase_a_smoke.py' \
+              'scripts/check_admin_web_schema.py' \
+              'scripts/test_book_phase_a_rollback.sh' \
+              'scripts/test_goae_reference_browser.py' \
+              'static/booking/admin-calendar-plus.css' \
+              'static/booking/admin-calendar-plus.js' \
+              'static/booking/admin.js' \
+              'static/booking/app.js' \
+              'static/booking/clinic-navigation.css' \
+              'static/booking/clinic-patient-wallet-finish-v4.css' \
+              'static/booking/goae-quick.js' \
+              'static/booking/goae-rechner-v2.css' \
+              'static/booking/goae-rechner-v2.js' \
+              'static/booking/meta-pageview.js' \
+              'static/booking/push-summary-popup.js' \
+              'templates/booking/_billing_goae_form.html' \
+              'templates/booking/_shared_admin_calendar.html' \
+              'templates/booking/admin_dashboard_lambo.html' \
+              'templates/booking/admin_login.html' \
+              'templates/booking/admin_more.html' \
+              'templates/booking/app_management.html' \
+              'templates/booking/app_wallet_management.html' \
+              'templates/booking/dashboard.html' \
+              'templates/booking/doctor_appointments.html' \
+              'templates/booking/index.html' \
+              'templates/booking/patient_file.html'
+              | LC_ALL=C sort > "$audit/allowed-files"
             diff -u "$audit/allowed-files" "$audit/changed-files"
-            git -C "$app" diff --quiet "$BOOK_BASELINE" "$BOOK_TARGET" -- "${preserved_files[@]}"
+            # Production-only website files are restored after switching to the release target.
             (cd "$app"; sha256sum --check "$audit/preserved-files.sha256")
             cp -a -- "$env_file" "$audit/aesthetic-book.env.before"
             cp -a -- "$app/staticfiles" "$audit/staticfiles.before"
@@ -243,6 +302,10 @@ jobs:
             echo "BOOK_DATABASE_BACKUP_VERIFIED=encrypted_roundtrip_isolated_restore appointments=$restored_count"
             code_switched=1
             (umask 022; git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_TARGET")
+            for file in "${preserved_files[@]}"; do
+              install -d -m 0755 "$app/$(dirname "$file")"
+              cp -a -- "$audit/preserved-files/$file" "$app/$file"
+            done
             (cd "$app"; sha256sum --check "$audit/preserved-files.sha256")
             echo "BOOK_PRODUCTION_LOCAL_EDITS_PRESERVED=3"
             runuser -u aestheticbook --preserve-environment -- bash -c "umask 022; cd '$app'; /opt/aesthetic-book/venv/bin/python manage.py collectstatic --noinput"
