@@ -1,0 +1,56 @@
+name: Read-only calendar production audit
+on:
+  push:
+    branches: [ops/standalone-calendar-audit-p0]
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          script: |
+            set -euo pipefail
+            cd /opt/aesthetic-book/app
+            echo "BOOK_HEAD=$(git rev-parse HEAD)"
+            git status --porcelain --untracked-files=no
+            systemctl is-active aesthetic-book
+            pid=$(systemctl show -p MainPID --value aesthetic-book)
+            python3 - "$pid" <<'PY'
+            import sys, pathlib, re, collections
+            env=dict(x.split(b'=',1) for x in pathlib.Path('/proc/'+sys.argv[1]+'/environ').read_bytes().split(b'\0') if b'=' in x)
+            for name,expected in [('BOOKING_OPERATING_MODE','standalone'),('SIMPLYBOOK_CALENDAR_WRITEBACK_ENABLED','1'),('SIMPLYBOOK_ADMIN_WRITEBACK_ENABLED','true')]:
+                print(name+'_MATCH',env.get(name.encode(),b'').decode().strip().lower()==expected)
+            counts=collections.Counter()
+            for f in pathlib.Path('/var/log/nginx').glob('*access*.log*'):
+                if not f.is_file() or f.name.endswith('.gz'): continue
+                with f.open(errors='ignore') as stream:
+                    for line in stream:
+                        m=re.search(r'\[(?:27|28)/Dec/2026:.*?"POST /api/mobile/staff/(?:book/)?(appointment|block)/ HTTP/[^"]+" (\d{3}) ',line)
+                        if m: counts[m.groups()]+=1
+            print('POST_STATUS_TOTALS',dict(counts))
+            PY
+            systemctl list-timers --all --no-pager | grep -Ei 'cancel|reconcil|staff|simplybook' || true
+            journalctl -u aesthetic-book --since '2026-12-27 15:19 UTC' --no-pager | awk '/Conflict: .*staff\/block\// {b++} /Conflict: .*staff\/appointment\// {a++} /WORKER TIMEOUT/ {w++} /Mobile staff appointment notification failed/ {n++} END {print "journal block409",b+0,"appointment409",a+0,"worker_timeouts",w+0,"notification_failures",n+0}'
+            test "$(git rev-parse HEAD)" = b6e6bafc2548823e6315832bef004ed8db7e991f
+            set -a
+            source /etc/aesthetic-book.env
+            set +a
+            runuser -u aestheticbook --preserve-environment -- /opt/aesthetic-book/venv/bin/python manage.py shell -c '
+            from booking.models import Appointment, BlockedPeriod, StaffMember, MobileStaffCancellation
+            from booking.simplybook_outbound import ARIANE
+            from booking.clinical_time import parse_clinic_wall_time
+            from booking.operating_mode import independent_mode
+            from booking.simplybook_calendar import notes_enabled
+            staff = StaffMember.objects.get(display_name=ARIANE,active=True)
+            window=dict(staff=staff,starts_at__lt=parse_clinic_wall_time("2027-05-16","11:30"),ends_at__gt=parse_clinic_wall_time("2027-05-16","09:30"))
+            print("audit standalone, notes, appointments, blocks, unsettled",independent_mode(), notes_enabled(),Appointment.objects.filter(**window,status__in=["new","confirmed"]).count(),BlockedPeriod.objects.filter(**window).count(),MobileStaffCancellation.objects.filter(completed_at__isnull=True).count())
+            '
