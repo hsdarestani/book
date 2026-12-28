@@ -12,6 +12,8 @@ from django.utils.dateparse import parse_date, parse_time
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
+from .operating_mode import independent_mode
+from .local_calendar import cancel_staff, create_periods, occupied
 from .clinical_time import add_elapsed
 from .models import Appointment, BlockedPeriod, DailyAvailabilityOverride, WorkingHour
 from .customer_identity import resolve_patient_identity
@@ -168,7 +170,8 @@ def _calendar_block(staff, post):
     label = (post.get('note_text') if is_note else (post.get('block_text') or post.get('block_reason'))) or ('Notiz' if is_note else 'Gesperrt')
     prefix = '[NOTE][STAFF] ' if is_note and post.get('note_blocked') != 'on' else '[BLOCKNOTE][STAFF] '
     reason = prefix + str(label).strip()[:120]
-    BlockedPeriod.objects.create(staff=staff, starts_at=starts_at, ends_at=ends_at, reason=reason[:160])
+    if not create_periods(type(staff).objects.filter(pk=staff.pk), staff, starts_at, ends_at, reason[:160]):
+        raise ValidationError('In diesem Zeitraum gibt es bereits einen Termin.')
 
 
 
@@ -196,6 +199,8 @@ def _edit_own_block(staff, post):
     prefix = '[NOTE][STAFF] ' if kind == 'note' else '[BLOCKNOTE][STAFF] '
     item.starts_at = timezone.make_aware(datetime.combine(day, start), timezone.get_current_timezone())
     item.ends_at = timezone.make_aware(datetime.combine(day, end), timezone.get_current_timezone())
+    if kind == 'block' and occupied([staff.pk],item.starts_at,item.ends_at):
+        raise ValidationError('In diesem Zeitraum gibt es bereits einen Termin.')
     item.reason = (prefix + str(post.get('item_text') or '').strip())[:160]
     item.full_clean()
     item.save()
@@ -339,7 +344,12 @@ def doctor_appointments(request):
         changed = None
         try:
             with transaction.atomic():
-                if action in {'save', 'reset'}:
+                type(staff).objects.select_for_update().get(pk=staff.pk)
+                if independent_mode() and action in {'status','appointment_status','edit_appointment'} and request.POST.get('status') == 'cancelled':
+                    item = Appointment.objects.filter(staff=staff,pk=request.POST.get('appointment_id')).first()
+                    if not item or not cancel_staff(item,request.POST.get('appointment_revision')):
+                        raise ValidationError('Bitte prüfen Sie den aktuellen Terminstatus.')
+                elif action in {'save', 'reset'}:
                     _save_availability(staff, day, request.POST)
                 elif action == 'weekly':
                     _save_weekly(staff, day.weekday(), request.POST)

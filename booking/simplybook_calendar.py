@@ -12,6 +12,7 @@ from django.core.management.base import CommandError
 from django.db import transaction
 from django.utils import timezone
 
+from .operating_mode import independent_mode
 from .block_conflict_alerts import resolve_block_conflicts
 from .clinical_time import clinic_localtime, parse_appointment_start
 from .models import Appointment, BlockedPeriod, ExternalSyncState, SimplyBookCalendarRevision, StaffMember
@@ -30,11 +31,11 @@ class CalendarSourceConflict(ValueError):
 
 
 def notes_enabled():
-    return os.getenv('SIMPLYBOOK_CALENDAR_WRITEBACK_ENABLED') == '1'
+    return not independent_mode() and os.getenv('SIMPLYBOOK_CALENDAR_WRITEBACK_ENABLED') == '1'
 
 
 def source_staff(staff):
-    return staff.display_name == ARIANE and staff.active
+    return not independent_mode() and staff.display_name == ARIANE and staff.active
 
 
 def source_revision(block):

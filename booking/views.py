@@ -17,6 +17,8 @@ from django.utils.dateparse import parse_date, parse_time
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_http_methods
 
+from .operating_mode import independent_mode
+from .local_calendar import cancel_staff
 from .simplybook_writeback import source_managed
 from .simplybook_calendar import source_staff
 from .emails import send_customer_booking_email
@@ -454,6 +456,9 @@ def dashboard(request):
                 pk=request.POST.get('appointment_id'),
             )
             previous = appointment_snapshot(appointment)
+            if independent_mode() and request.POST.get('status') == 'cancelled':
+                ok = cancel_staff(appointment, request.POST.get('appointment_revision'))
+                return redirect('/verwaltung/kalender/?notice=' + ('appointment-updated' if ok else 'appointment-edit-error'))
             if source_managed(appointment):
                 return redirect('/verwaltung/kalender/?notice=appointment-edit-error')
             status = request.POST.get('status')

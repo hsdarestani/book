@@ -12,6 +12,7 @@ from django.utils.dateparse import parse_date
 from django.utils.html import escape
 from django.views.decorators.http import require_http_methods
 
+from .local_calendar import block_revision, cancel_staff, create_periods, occupied
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_localtime, parse_clinic_wall_time
 from .models import Appointment, BlockedPeriod, Customer, Service, StaffMember
 from .notifications import appointment_snapshot, notify_admin_changed, notify_admin_deleted, notify_admin_source_changed
@@ -78,19 +79,7 @@ def _targets_for_scope(staff_qs, selected_staff, scope, service_id=None):
 
 def _create_scoped_periods(*, staff_qs, selected_staff, starts_at, ends_at, reason, scope, service_id=None):
     targets = _targets_for_scope(staff_qs, selected_staff, scope, service_id)
-    created_for_selected = None
-    first_created = None
-    for member in targets:
-        item = BlockedPeriod.objects.create(
-            staff=member,
-            starts_at=starts_at,
-            ends_at=ends_at,
-            reason=reason,
-        )
-        first_created = first_created or item
-        if member.pk == selected_staff.pk:
-            created_for_selected = item
-    return created_for_selected or first_created
+    return create_periods(targets, selected_staff, starts_at, ends_at, reason)
 
 
 def _period_group(item):
@@ -172,13 +161,15 @@ def _block_payload(item):
         'service_id': service_id or '',
         'text': text.split('\u2063', 1)[0].strip() if managed else text,
         'source_managed': managed,
-        'source_editable': bool(revision) if managed else True,
-        'source_revision': revision.pk if revision else '',
+        'source_editable': bool(revision) or independent_mode() if managed else True,
+        'source_revision': block_revision(item) if independent_mode() else (revision.pk if revision else ''),
     }
 
 
 def _replace_notice(html, notice):
     messages = {
+        'block-stale': 'Der Kalendereintrag wurde inzwischen geändert. Bitte prüfen Sie den aktuellen Stand.',
+        'block-error': 'Bitte prüfen Sie die Uhrzeiten und ob der Zeitraum bereits belegt ist.',
         'block-updated': 'Sperrzeit / Notiz wurde aktualisiert.',
         'appointment-updated': 'Termin wurde aktualisiert.',
         'appointment-deleted': 'Termin wurde gelöscht.',
@@ -683,7 +674,9 @@ def dashboard_proxy(request):
         item = BlockedPeriod.objects.filter(pk=request.POST.get('block_id')).select_related('staff').first()
         if not item:
             return redirect('/verwaltung/kalender/?notice=block-error')
-        if item.simplybook_managed and not notes_enabled():
+        if independent_mode() and request.POST.get('item_revision') and block_revision(item) != request.POST['item_revision']:
+            return redirect('/verwaltung/kalender/?notice=block-stale')
+        if item.simplybook_managed and not independent_mode() and not notes_enabled():
             return redirect(_calendar_url(day=clinic_localtime(item.starts_at).date(),
                 view=request.POST.get('return_view') or 'day', staff_id=item.staff_id, notice='simplybook-block-read-only'))
         starts_at = parse_clinic_wall_time(request.POST.get('item_date'), request.POST.get('item_start'))
@@ -697,7 +690,7 @@ def dashboard_proxy(request):
             return redirect(_calendar_url(day=clinic_localtime(item.starts_at).date(), view=request.POST.get('return_view') or 'day', staff_id=item.staff_id, notice='block-error', focus_block=item.pk))
         kind = request.POST.get('item_kind') if request.POST.get('item_kind') in {'block', 'note'} else _kind_from_reason(item.reason)
         text = (request.POST.get('item_text') or '').strip()[:120]
-        if item.simplybook_managed:
+        if item.simplybook_managed and not independent_mode():
             if request.POST.get('staff_id') and request.POST.get('staff_id') != str(item.staff_id):
                 return redirect(_calendar_url(day=clinic_localtime(item.starts_at).date(),
                     view=request.POST.get('return_view') or 'day', staff_id=item.staff_id, notice='simplybook-block-read-only'))
@@ -707,17 +700,25 @@ def dashboard_proxy(request):
         reason = f'{prefix}{_scope_prefix(scope, service_id)} {text or ("Notiz" if kind == "note" else "Gesperrt")}'[:160]
         original_group = _period_group(item)
         selected_for_new = staff_qs.filter(pk=request.POST.get('staff_id')).first() or item.staff
-        with transaction.atomic():
-            original_group.delete()
-            focus = _create_scoped_periods(
-                staff_qs=staff_qs,
-                selected_staff=selected_for_new,
-                starts_at=starts_at,
-                ends_at=ends_at,
-                reason=reason,
-                scope=scope,
-                service_id=service_id,
-            )
+        targets = _targets_for_scope(staff_qs, selected_for_new, scope, service_id)
+        if item.simplybook_managed:
+            if scope != 'staff' or selected_for_new.pk != item.staff_id:
+                return redirect('/verwaltung/kalender/?notice=block-error')
+            # Keep the original row, provenance marker and linked import revision.
+            with transaction.atomic():
+                StaffMember.objects.select_for_update().get(pk=item.staff_id)
+                focus = BlockedPeriod.objects.select_for_update().filter(pk=item.pk).first()
+                if not focus or block_revision(focus) != request.POST.get('item_revision') or (
+                        kind == 'block' and occupied([item.staff_id], starts_at, ends_at)):
+                    return redirect('/verwaltung/kalender/?notice=block-error')
+                marker = focus.reason[focus.reason.index('\u2063'):]
+                focus.reason = reason[:160-len(marker)] + marker
+                focus.starts_at, focus.ends_at = starts_at, ends_at
+                focus.save()
+        else:
+            focus = create_periods(targets, selected_for_new, starts_at, ends_at, reason, replace=original_group)
+        if not focus:
+            return redirect(_calendar_url(day=clinic_localtime(item.starts_at).date(),staff_id=item.staff_id,notice='block-error'))
         return redirect(_calendar_url(day=clinic_localtime(focus.starts_at).date(), view=request.POST.get('return_view') or 'day', staff_id=focus.staff_id, notice='block-updated', focus_block=focus.pk))
 
     if request.method == 'POST' and action == 'delete_calendar_item':
@@ -726,11 +727,13 @@ def dashboard_proxy(request):
             return redirect('/verwaltung/kalender/?notice=block-deleted')
         day = clinic_localtime(item.starts_at).date()
         staff_id = item.staff_id
-        if item.simplybook_managed:
+        if item.simplybook_managed and not independent_mode():
             if notes_enabled():
                 return _source_block_action(request, item.staff, 'delete', existing=item, notice='block-deleted')
             return redirect(_calendar_url(day=day, view=request.POST.get('return_view') or 'day',
                 staff_id=staff_id, notice='simplybook-block-read-only'))
+        if independent_mode() and request.POST.get('item_revision') and block_revision(item) != request.POST['item_revision']:
+            return redirect('/verwaltung/kalender/?notice=block-stale')
         _period_group(item).delete()
         return redirect(_calendar_url(day=day, view=request.POST.get('return_view') or 'day', staff_id=staff_id, notice='block-deleted'))
 
@@ -747,7 +750,11 @@ def dashboard_proxy(request):
         allowed_statuses = {value for value, _ in Appointment.STATUS}
         old_day = clinic_localtime(appointment.starts_at).date()
         old_staff_id = appointment.staff_id
-        if source_managed(appointment) and not independent_mode():
+        if independent_mode() and status == 'cancelled':
+            ok = cancel_staff(appointment, request.POST.get('appointment_revision'))
+            return redirect(_calendar_url(day=old_day, staff_id=old_staff_id, view=request.POST.get('return_view'),
+                notice='appointment-updated' if ok else 'appointment-edit-error'))
+        if source_managed(appointment):
             success = False
             if status in {'confirmed', 'cancelled'}:
                 try:
@@ -816,7 +823,7 @@ def dashboard_proxy(request):
             return redirect('/verwaltung/buchungen/?notice=appointment-deleted')
         day = clinic_localtime(appointment.starts_at).date()
         staff_id = appointment.staff_id
-        if source_managed(appointment) and not independent_mode():
+        if source_managed(appointment):
             return redirect(_calendar_url(day=day, staff_id=staff_id, notice='appointment-edit-error'))
         notify_admin_deleted(appointment)
         appointment.delete()
@@ -829,12 +836,10 @@ def dashboard_proxy(request):
         ends_at = parse_clinic_wall_time(request.POST.get('block_date'), request.POST.get('block_end'))
         if not starts_at or not ends_at or ends_at <= starts_at or not _is_quarter(starts_at) or not _is_quarter(ends_at):
             return redirect(f'/verwaltung/einstellungen/?staff={selected_staff.pk}&notice=block-error')
-        item = BlockedPeriod.objects.create(
-            staff=selected_staff,
-            starts_at=starts_at,
-            ends_at=ends_at,
-            reason=(request.POST.get('block_reason') or 'Gesperrt').strip()[:160],
-        )
+        item = create_periods(staff_qs.filter(pk=selected_staff.pk), selected_staff, starts_at, ends_at,
+                              (request.POST.get('block_reason') or 'Gesperrt').strip()[:160])
+        if not item:
+            return redirect('/verwaltung/kalender/?notice=block-error')
         return redirect(_calendar_url(day=clinic_localtime(item.starts_at).date(), view='day', staff_id=item.staff_id, notice='block', focus_block=item.pk))
 
     focus_block = request.GET.get('focus_block')

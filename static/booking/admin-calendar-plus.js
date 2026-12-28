@@ -213,7 +213,8 @@
 
   function loadCalendarDay(staffId, date) {
     const key = dayCacheKey(staffId, date);
-    if (dayCache.has(key)) return Promise.resolve(dayCache.get(key));
+    const cached = dayCache.get(key);
+    if (cached && Date.now() - cached.at < 5000) return Promise.resolve(cached.data);
     if (pendingDays.has(key)) return pendingDays.get(key);
 
     const request = fetch(`${CALENDAR_DAY_API}?staff=${encodeURIComponent(staffId)}&date=${encodeURIComponent(date)}`, {
@@ -227,7 +228,8 @@
       })
       .then((data) => {
         if (!data.ok) throw new Error(data.error || 'Calendar payload invalid');
-        dayCache.set(key, data);
+        dayCache.set(key, {at: Date.now(), data});
+        if (dayCache.size > 24) dayCache.delete(dayCache.keys().next().value);
         return data;
       })
       .finally(() => pendingDays.delete(key));
@@ -726,6 +728,43 @@
     layoutAppointments();
     installFastDayNavigation();
     installFastStaffSwitching();
+
+    // Keep the submitter's name/value in the POST. Disabled buttons lose it.
+    document.addEventListener('submit', event => {
+      const form = event.target;
+      const action = (event.submitter?.name === 'action' ? event.submitter.value : form.querySelector('[name="action"]')?.value);
+      if (!/^(add_calendar_block|add_calendar_note|edit_calendar_item|delete_calendar_item|edit_appointment|appointment_status)$/.test(action)) return;
+      if (form.dataset.saving) { event.preventDefault(); return; }
+      form.dataset.saving = '1';
+      form.setAttribute('aria-busy','true');
+      queueMicrotask(() => {
+        if (event.defaultPrevented) { delete form.dataset.saving; form.removeAttribute('aria-busy'); }
+      });
+      dayCache.clear();
+    });
+    let refreshing = false;
+    async function refreshDay() {
+      if (refreshing || document.hidden || currentCalendarView() !== 'day' ||
+          document.querySelector('form[data-saving], .sb-calendar-panel[aria-busy="true"], .sb-modal[aria-hidden="false"]') ||
+          !document.querySelector('.sb-day-track')) return;
+      const staff = selectedStaff(), date = currentCalendarDate(), token = latestNavigationToken;
+      if (!staff || !date) return;
+      const key = dayCacheKey(staff, date);
+      const old = dayCache.get(key)?.data;
+      dayCache.delete(key);
+      refreshing = true;
+      try {
+        const data = await loadCalendarDay(staff, date);
+        if (token === latestNavigationToken && staff === selectedStaff() && date === currentCalendarDate()
+            && JSON.stringify(old) !== JSON.stringify(data)) renderCalendarDay(data, {updateHistory:false});
+      } catch (_) { /* Keep the last readable day until connectivity returns. */ }
+      finally { refreshing = false; }
+    }
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) { dayCache.clear(); window.location.reload(); }
+    });
+    document.addEventListener('visibilitychange', refreshDay);
+    window.setInterval(refreshDay, 8000);
 
     const staffId = selectedStaff();
     if (currentCalendarView() === 'day' && staffId) {

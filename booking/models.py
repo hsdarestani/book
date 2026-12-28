@@ -468,6 +468,8 @@ class MobileStaffCancellation(models.Model):
         Appointment, null=True, on_delete=models.SET_NULL, related_name='mobile_cancellation',
     )
     booking_public_id = models.UUIDField(unique=True)
+    # NULL denotes legacy reconciliation. Never replay historical alerts on rollout.
+    admin_pending = models.BooleanField(null=True)
     attempts = models.PositiveIntegerField(default=0)
     next_attempt_at = models.DateTimeField(default=timezone.now)
     completed_at = models.DateTimeField(null=True)

@@ -170,7 +170,7 @@ def prepare_staff_booking(appointment, *, request_key=None, defer_source_check=F
         SOURCE_AVAILABILITY_ERRORS, integrated, patient_booking_answers, public_sync_enabled,
     )
 
-    if not integrated(appointment.service, appointment.staff):
+    if independent_mode() or not integrated(appointment.service, appointment.staff):
         return
     if not public_sync_enabled():
         raise ValidationError('Die SimplyBook-Buchung ist für diesen Behandler momentan nicht verfügbar.')

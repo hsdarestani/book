@@ -1,5 +1,6 @@
 from datetime import timedelta
 from django.conf import settings
+from django.core.management import call_command
 from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.db.models import Q
@@ -11,6 +12,7 @@ from booking.emails import send_admin_appointment_event_email
 class Command(BaseCommand):
     help = 'Deliver durable native admin booking alerts outside HTTP requests.'
     def handle(self, *args, **options):
+        call_command('reconcile_mobile_cancellations', standalone_queue=True)
         now = timezone.now()
         ids = list(StaffBookingAlert.objects.filter(next_attempt_at__lte=now)
                    .filter(Q(push_sent_at__isnull=True) | Q(email_sent_at__isnull=True))

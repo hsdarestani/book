@@ -139,6 +139,8 @@ def _check_payment(remote):
 
 
 def pending_review_cancellable(item):
+    if independent_mode():
+        return False
     mapping = SERVICE_MAP.get(item.service.slug)
     return (item.source == 'admin' and item.status == 'new'
             and item.simplybook_sync_state == 'review' and source_id(item) is None

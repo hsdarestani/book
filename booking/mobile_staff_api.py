@@ -27,6 +27,8 @@ from django.utils.dateparse import parse_date, parse_datetime
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
+from .operating_mode import independent_mode
+from .local_calendar import block_revision, cancel_locked, occupied
 from .app_admin_api import _day_bounds, _private as _staff_private, _service_payload
 from .calendar_admin_api import _block_payload
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_localtime, clinic_wall_time, parse_clinic_wall_time, parse_appointment_start
@@ -173,7 +175,7 @@ def _save_contact(request, actor, ident):
 
 
 def _appointment_editability_reason(item):
-    if not _managed_appointment(item):
+    if independent_mode() or not _managed_appointment(item):
         return 'local'
     if os.getenv('SIMPLYBOOK_ADMIN_WRITEBACK_ENABLED', '').lower() != 'true':
         return 'writeback_disabled'
@@ -191,7 +193,7 @@ def _appointment_editability_reason(item):
 
 
 def _block_editability_reason(item, *, admin):
-    if not item.simplybook_managed:
+    if independent_mode() or not item.simplybook_managed:
         return 'local'
     if not admin:
         return 'administrator_required'
@@ -229,7 +231,7 @@ def _source_readback_diagnostic(kind, item):
             return code if code in {'source_service_mismatch', 'source_client_not_verified', 'source_client_not_unique', 'source_identity_unverified'} else 'source_readback_unverified'
         except Exception:
             return 'source_readback_unverified'
-    if not item.simplybook_managed:
+    if independent_mode() or not item.simplybook_managed:
         return 'local'
     try:
         marker = item.reason[:-1].rpartition('\u2063')[2]
@@ -280,12 +282,12 @@ def _appointment(item):
         'source_managed': source_managed,
         'source_editable': source_editable(item) or _pending_local_cancellable(item) or pending_review_cancellable(item),
         'source_editability_reason': _appointment_editability_reason(item),
-        'sync_state': item.simplybook_sync_state,
+        'sync_state': '' if independent_mode() else item.simplybook_sync_state,
         'source_identity_available': source_id(item) is not None,
         'source_time_supported': item.staff.display_name == ARIANE and item.starts_at > timezone.now()
         and item.status == 'confirmed',
         'treatment_end_at': treatment_end.isoformat(), 'reserved_end_at': end.isoformat(),
-        'management_system': 'SimplyBook' if source_managed else 'Book',
+        'management_system': 'SimplyBook' if source_managed and not independent_mode() else 'Book',
         'credit_pending': hasattr(item, 'mobile_cancellation') and item.mobile_cancellation.completed_at is None,
     }
 
@@ -301,13 +303,14 @@ def _block(item, editable, *, admin):
     return payload | {
         'id': ACTION_ID_BASE + revision.pk if revision else item.pk,
         'record_id': item.pk,
-        'editable': bool(revision) if imported else editable and not (
+        'revision': block_revision(item),
+        'editable': bool(revision) if imported and not independent_mode() else editable and not (
             '[ALL]' in item.reason or '[SERVICE:' in item.reason),
-        'source_editable': bool(revision),
+        'source_editable': bool(revision) or (admin and imported and independent_mode()),
         'source_editability_reason': _block_editability_reason(item, admin=admin),
         'source_revision_available': bool(source_revision(item)) if imported and admin else False,
         'source_managed': imported,
-        'management_system': 'SimplyBook' if imported else 'Book',
+        'management_system': 'SimplyBook' if imported and not independent_mode() else 'Book',
         'start_at': clinic_localtime(item.starts_at).isoformat(),
         'end_at': clinic_localtime(item.ends_at).isoformat(),
     }
@@ -363,7 +366,7 @@ def _calendar(request, providers, *, admin):
     block_payloads = [_block(item, admin or item.pk in editable, admin=admin) for item in blocks]
     requested = request.GET.get('diagnose', '')
     match = re.fullmatch(r'(appointment|block):([1-9]\d{0,17})', requested) if admin else None
-    if match:
+    if match and not independent_mode():
         kind, ident = match.group(1), int(match.group(2))
         rows, payloads = (appointments, appointment_payloads) if kind == 'appointment' else (blocks, block_payloads)
         for item, payload in zip(rows, payloads):
@@ -705,6 +708,12 @@ def _save_appointment(data, actor, providers, previous_item, *, key):
         revision = parse_datetime(str(data.get('revision') or ''))
         if revision != item.updated_at:
             raise CommandConflict('Der Termin wurde zwischenzeitlich geändert. Bitte neu laden.')
+        if independent_mode() and operation == 'cancel':
+            if _managed_appointment(item) and (actor['role'] != 'admin' or not source_editable(item)):
+                raise CommandConflict('Dieser Termin kann nicht mehr abgesagt werden.')
+            if not cancel_locked(item):
+                raise CommandConflict('Nur offene oder bestätigte Termine können abgesagt werden.')
+            return item.pk
         if pending_review_cancellable(item):
             if actor['role'] != 'admin' or operation != 'cancel':
                 raise CommandConflict('Diese Buchungsanfrage kann nur durch Administratoren abgesagt werden.')
@@ -718,7 +727,7 @@ def _save_appointment(data, actor, providers, previous_item, *, key):
             )
             transaction.on_commit(lambda: _notify(notify_admin_source_changed, item, previous))
             return item.pk
-        if _pending_local_cancellable(item):
+        if not independent_mode() and _pending_local_cancellable(item):
             if actor['role'] != 'admin':
                 raise CommandConflict('Nur Administratoren können diese Buchungsanfrage absagen.')
             if operation != 'cancel':
@@ -734,7 +743,7 @@ def _save_appointment(data, actor, providers, previous_item, *, key):
             )
             transaction.on_commit(lambda: _notify(notify_admin_source_changed, item, previous))
             return item.pk
-        if _managed_appointment(item):
+        if _managed_appointment(item) and not independent_mode():
             if actor['role'] != 'admin' or not source_editable(item):
                 raise CommandConflict('Dieser SimplyBook-Termin ist schreibgeschützt.')
             if operation == 'update' and (
@@ -754,6 +763,9 @@ def _save_appointment(data, actor, providers, previous_item, *, key):
             if changed and appointment_snapshot(item) != previous:
                 transaction.on_commit(lambda: _notify(notify_admin_source_changed, item, previous))
             return item.pk if changed else None
+    if item and independent_mode() and _managed_appointment(item):
+        if actor['role'] != 'admin' or not source_editable(item):
+            raise CommandConflict('Dieser Termin kann nicht mehr geändert werden.')
     if operation == 'cancel':
         previous = appointment_snapshot(item)
         item.status = 'cancelled'
@@ -779,14 +791,14 @@ def _save_appointment(data, actor, providers, previous_item, *, key):
     end = add_elapsed(start, duration) if schedule_changed else item.ends_at
     if item and item.customer_id != customer.pk:
         raise CommandConflict('Der Patient eines bestehenden Termins kann hier nicht geändert werden.')
-    defer_source = bool(not item and actor['role'] == 'admin' and integrated(service, staff)
+    defer_source = bool(not independent_mode() and not item and actor['role'] == 'admin' and integrated(service, staff)
                         and os.getenv('MOBILE_ADMIN_DEFER_SOURCE_CHECK') == '1')
     if schedule_changed:
         if item and item.service_id != service.pk:
             raise CommandConflict('Eine Änderung der Behandlung erfordert die Prüfung des Behandlungspakets.')
         if not service.active or not service.bookable:
             raise CommandConflict('Die Behandlung ist derzeit nicht buchbar.')
-        if item or not integrated(service, staff) or defer_source:
+        if independent_mode() or item or not integrated(service, staff) or defer_source:
             _check_schedule(staff, start, end)
         if defer_source and start <= timezone.now():
             raise ValidationError('Bitte eine zukünftige Uhrzeit auswählen.')
@@ -845,7 +857,9 @@ def _save_block(data, providers, *, admin):
     item = None
     if operation != 'create':
         item = BlockedPeriod.objects.select_for_update().filter(pk=int(data['id']), staff=staff).first()
-        if item and item.simplybook_managed:
+        if item and data.get('revision') and data['revision'] != block_revision(item):
+            raise CommandConflict('Die Sperrzeit wurde zwischenzeitlich geändert. Bitte den Kalender neu laden.')
+        if item and item.simplybook_managed and (not independent_mode() or not admin):
             raise CommandConflict('Dieser Kalendereintrag wird über SimplyBook synchronisiert. Bitte direkt in SimplyBook ändern.')
         if (not item or '[ALL]' in item.reason or '[SERVICE:' in item.reason
                 or (not admin and not MobileStaffCommand.objects.filter(action='block',object_id=item.pk).exists())):
@@ -860,14 +874,25 @@ def _save_block(data, providers, *, admin):
     is_note = data.get('kind') == 'note'
     if start >= end or (is_note and not text):
         raise ValidationError('Bitte Zeitraum und Text prüfen.')
-    if not is_note and _appointments(providers).filter(
-        staff=staff, status__in=['new', 'confirmed'], starts_at__lt=end, ends_at__gt=start,
-    ).exists():
+    if data.get('kind') not in ('block','note') or '\u2063' in text:
+        raise ValidationError('Bitte Art und Text des Eintrags prüfen.')
+    if not is_note and occupied([staff.pk], start, end):
         raise CommandConflict('In diesem Zeitraum gibt es bereits einen Termin.')
     prefix = '[NOTE][STAFF]' if is_note else '[BLOCKNOTE][STAFF]'
+    reason = f'{prefix} {text or "Gesperrt"}'
     if not item:
+        # Provider lock serializes even old clients retrying with a new UUID.
+        same = BlockedPeriod.objects.filter(staff=staff, starts_at=start, ends_at=end, reason=reason)
+        if not admin:
+            same = same.filter(pk__in=MobileStaffCommand.objects.filter(action='block').values('object_id'))
+        existing = same.first()
+        if existing:
+            return existing.pk
         item = BlockedPeriod(staff=staff)
-    item.starts_at, item.ends_at, item.reason = start, end, f'{prefix} {text or "Gesperrt"}'
+    elif item.simplybook_managed:
+        marker = item.reason[item.reason.index('\u2063'):]
+        reason = reason[:160-len(marker)] + marker
+    item.starts_at, item.ends_at, item.reason = start, end, reason
     item.full_clean()
     item.save()
     return item.pk
@@ -987,7 +1012,7 @@ def _mutate(request, actor, providers, action):
                 if action == 'appointment' and data.get('operation') == 'create':
                     current = Appointment.objects.filter(pk=receipt.object_id).first()
                     result['external_confirmation_pending'] = bool(
-                        current and current.simplybook_sync_state in {'queued','sending','review','blocked'})
+                        current and not independent_mode() and current.simplybook_sync_state in {'queued','sending','review','blocked'})
                 return _private(result)
             if action == 'appointment':
                 item = _appointments(providers).select_for_update(of=('self',)).filter(pk=int(ident)).first() if ident else None

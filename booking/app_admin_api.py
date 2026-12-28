@@ -13,6 +13,8 @@ from django.utils.dateparse import parse_date, parse_time
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
+from .operating_mode import independent_mode
+from .local_calendar import cancel_staff, create_periods
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_localtime, parse_clinic_wall_time
 from .models import (
     Appointment,
@@ -371,6 +373,11 @@ def appointment_action(request, appointment_id):
 
     previous = appointment_snapshot(item)
     status = str(data.get("status") or item.status)
+    if status == 'cancelled' and independent_mode():
+        if not cancel_staff(item, data.get('revision')):
+            return _private({'ok': False, 'error':'conflict','message':'Bitte prüfen Sie den aktuellen Terminstatus.'},409)
+        item.refresh_from_db()
+        return _private({'ok':True,'appointment':_appointment_payload(item)})
     allowed_statuses = {value for value, _ in Appointment.STATUS}
     if status not in allowed_statuses:
         return _private({"ok": False, "error": "invalid_status"}, 400)
@@ -428,7 +435,7 @@ def block_action(request):
     action = str(data.get("action") or "create")
     if action == "delete":
         block = BlockedPeriod.objects.filter(pk=data.get("id")).first()
-        if block and block.simplybook_managed:
+        if block and block.simplybook_managed and not independent_mode():
             return _private({"ok": False, "error": "source_block_read_only"}, 409)
         if block:
             block.delete()
@@ -440,7 +447,9 @@ def block_action(request):
         return _private({"ok": False, "error": "invalid_block"}, 400)
     text = str(data.get("text") or ("Notiz" if data.get("kind") == "note" else "Gesperrt"))[:120]
     prefix = "[NOTE][STAFF]" if data.get("kind") == "note" else "[BLOCKNOTE][STAFF]"
-    item = BlockedPeriod.objects.create(staff=staff, starts_at=starts_at, ends_at=ends_at, reason=f"{prefix} {text}"[:160])
+    item = create_periods(StaffMember.objects.filter(pk=staff.pk), staff, starts_at, ends_at, f"{prefix} {text}"[:160])
+    if not item:
+        return _private({"ok": False, "error":"conflict","message":"In diesem Zeitraum gibt es bereits einen Termin."},409)
     return _private({"ok": True, "block": _block_payload(item)})
 
 

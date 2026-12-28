@@ -1,0 +1,52 @@
+name: Standalone calendar regression
+on:
+  push:
+    branches: [fix/calendar-standalone-p0]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: localtest
+          POSTGRES_DB: calendar_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 4s --health-retries 10
+    env:
+      DJANGO_DEBUG: '1'
+      DJANGO_ALLOWED_HOSTS: '127.0.0.1,localhost,testserver,aesthetic-synthetic.test'
+      DB_ENGINE: postgresql
+      DB_NAME: calendar_test
+      DB_HOST: 127.0.0.1
+      DB_USER: postgres
+      DB_PASSWORD: localtest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: |
+          pip install -r requirements.txt
+          node --check static/booking/admin-calendar-plus.js
+          node --check static/booking/admin.js
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py collectstatic --noinput -v 0
+          python manage.py migrate --noinput -v 0
+          python - <<'PY'
+          import sys,runpy
+          def offline(event,args):
+              if event in ('socket.connect','socket.getaddrinfo') and (args[1][0] if event=='socket.connect' else args[0]) not in ('127.0.0.1','localhost','::1'):
+                  raise OSError('External networking disabled in test suite')
+          sys.addaudithook(offline)
+          sys.argv = ['manage.py','test','--noinput'] + ['booking.test_'+name for name in (
+              'standalone_mode','calendar_reliability','calendar_four_views','calendar_sheet_correctness',
+              'fast_calendar_and_login','mobile_staff_workspace','admin_notification_routing',
+              'simplybook_calendar_writeback','email_cancellation','doctor_read_only','iphone_calendar',
+              'mobile_booking_recovery','simplybook_sync_integrity')]
+          runpy.run_path('manage.py',run_name='__main__')
+          PY

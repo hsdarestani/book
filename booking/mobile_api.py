@@ -26,6 +26,7 @@ from .services import BOOKING_HORIZON_DAYS, LEAD_TIME, available_slots, booking_
 from .simplybook_outbound import SOURCE_AVAILABILITY_ERRORS, integrated, patient_booking_answers, public_availability_enabled
 from .mobile_availability_cache import cached_source_window
 from .availability_outage import synchronized_days, booking_request_availability
+from .operating_mode import independent_mode
 from .simplybook_writeback import change_locked, source_editable, source_id
 
 CHANGE_DEADLINE_HOURS = max(1, int(getattr(settings, 'BOOKING_CHANGE_DEADLINE_HOURS', 24)))
@@ -162,7 +163,7 @@ def _appointment_payload(item):
 
 
 def _external_pending(item):
-    return (integrated(item.service, item.staff) and item.status in ('new', 'confirmed')
+    return (not independent_mode() and integrated(item.service, item.staff) and item.status in ('new', 'confirmed')
             and not item.simplybook_booking_id and not (item.idempotency_key or '').startswith('simplybook-'))
 
 
@@ -413,7 +414,7 @@ def mobile_booking(request):
         referral = str(data.get('referral_source') or '')
         answered = isinstance(returning, bool)
         sync_state = ''
-        if integrated(service, staff):
+        if not independent_mode() and integrated(service, staff):
             returning, referral = patient_booking_answers(customer)
             answered = True
             sync_state = 'queued'
@@ -518,7 +519,7 @@ def mobile_manageable_appointments(request):
                 **_appointment_payload(item),
                 'change_allowed': now <= item.starts_at - timedelta(hours=CHANGE_DEADLINE_HOURS) and (
                     source_editable(item) if source_id(item)
-                    else item.simplybook_sync_state not in {'sending', 'review'}
+                    else independent_mode() or item.simplybook_sync_state not in {'sending', 'review'}
                 ),
             }
             for item in items
@@ -560,9 +561,11 @@ def mobile_appointment_change(request, appointment_id):
         item = owned.select_for_update().select_related('service', 'staff').first()
         if not item or item.staff_id != initial['staff_id']:
             return _error('appointment_not_found', 'Termin nicht gefunden.', 404)
+        if item.status == 'cancelled' and action == 'cancel':
+            return JsonResponse({'ok': True, 'action': 'cancel', 'status': item.get_status_display(), 'replayed': True})
         if item.status not in {'new', 'confirmed'}:
             return _error('appointment_not_changeable', 'Dieser Termin kann nicht mehr geändert werden.', 409)
-        if item.simplybook_sync_state in {'sending', 'review'}:
+        if not independent_mode() and item.simplybook_sync_state in {'sending', 'review'}:
             return _error('source_change_requires_review', 'Bitte kontaktiere die Praxis für diese Terminänderung.', 409)
         if timezone.now() > item.starts_at - timedelta(hours=CHANGE_DEADLINE_HOURS):
             return JsonResponse({
@@ -572,7 +575,7 @@ def mobile_appointment_change(request, appointment_id):
                 'deadline_hours': CHANGE_DEADLINE_HOURS,
             }, status=409)
 
-        if source_id(item):
+        if not independent_mode() and source_id(item):
             if not source_editable(item):
                 return _error('source_change_requires_review', 'Bitte kontaktiere die Praxis für diese Terminänderung.', 409)
             starts_at = None

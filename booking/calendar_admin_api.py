@@ -9,6 +9,8 @@ from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_time
 from django.views.decorators.http import require_http_methods
 
+from .operating_mode import independent_mode
+from .local_calendar import block_revision
 from .clinical_time import CLINIC_TZ, clinic_localdate, clinic_localtime
 from .models import Appointment, BlockedPeriod, DailyAvailabilityOverride, StaffMember
 from .services import effective_working_ranges
@@ -147,9 +149,9 @@ def _block_payload(item):
         'end': local_end.strftime('%H:%M'),
         'kind': _block_kind(item.reason),
         'visual_kind': _block_visual_kind(item.reason),
-        'source_revision': revision.pk if revision else '',
+        'source_revision': block_revision(item) if independent_mode() else (revision.pk if revision else ''),
         'source_managed': managed,
-        'source_editable': bool(revision) if managed else True,
+        'source_editable': bool(revision) or independent_mode() if managed else True,
         'scope': scope,
         'service_id': service_id or '',
         'text': text.split('\u2063', 1)[0].strip() if managed else text,
