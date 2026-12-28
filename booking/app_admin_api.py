@@ -14,7 +14,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from .operating_mode import independent_mode
-from .local_calendar import cancel_staff, create_periods
+from .local_calendar import block_revision, buffer_payloads, cancel_staff, create_periods, period_conflict, valid_period_time
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_localtime, parse_clinic_wall_time
 from .models import (
     Appointment,
@@ -123,6 +123,7 @@ def _appointment_payload(item):
     return {
         "id": item.pk,
         "public_id": str(item.public_id),
+        "revision": item.updated_at.isoformat(),
         "customer_id": item.customer_id,
         "customer_name": item.customer.full_name,
         "customer_email": item.customer.contact_email,
@@ -154,6 +155,7 @@ def _block_payload(item):
         "start": local_start.strftime("%H:%M"),
         "end": local_end.strftime("%H:%M"),
         "reason": item.reason,
+        "revision": block_revision(item),
         "note": str(item.reason or "").startswith("[NOTE]"),
     }
 
@@ -256,6 +258,7 @@ def calendar(request):
         "closed": bool(override.closed) if override else not bool(ranges),
         "appointments": [_appointment_payload(item) for item in appointments],
         "blocks": [_block_payload(item) for item in blocks],
+        "buffers": list(buffer_payloads(appointments)),
     })
 
 
@@ -396,31 +399,39 @@ def appointment_action(request, appointment_id):
         return _private({"ok": False, "error": "invalid_appointment"}, 400)
     if not staff.services.filter(pk=service.pk).exists():
         return _private({"ok": False, "error": "service_not_assigned_to_staff"}, 409)
-    ends_at = add_elapsed(starts_at, item.reservation_for(service))
-    time_changed = starts_at != item.starts_at
-    service_changed = service.pk != item.service_id
-    if status in {'new', 'confirmed'} and (time_changed or service_changed or staff.pk != item.staff_id):
-        if BlockedPeriod.objects.filter(
-            staff=staff, starts_at__lt=ends_at, ends_at__gt=starts_at,
-        ).exclude(reason__startswith='[NOTE]').exists():
-            return _private({"ok": False, "error": "appointment_conflict"}, 409)
-    if service_changed:
-        item.treatment_minutes_at_booking = service.duration_minutes
-    item.service = service
-    item.staff = staff
-    item.customer = customer
-    item.starts_at = starts_at
-    item.ends_at = ends_at
-    item.status = status
-    if time_changed:
-        item.reminder_1h_sent_at = None
-        item.reminder_1h_admin_email_sent_at = None
-        item.reminder_1h_admin_push_sent_at = None
-    try:
-        item.full_clean()
-        item.save()
-    except ValidationError as exc:
-        return _private({"ok": False, "error": "appointment_conflict", "message": "; ".join(exc.messages)}, 409)
+    with transaction.atomic():
+        list(StaffMember.objects.filter(pk__in=[item.staff_id,staff.pk]).order_by('pk').select_for_update())
+        current = Appointment.objects.select_for_update().filter(pk=item.pk,staff_id=item.staff_id).first()
+        expected = data.get('revision') or item.updated_at.isoformat()
+        if not current or current.updated_at.isoformat() != expected or current.status == 'cancelled':
+            return _private({'ok':False,'error':'stale_revision','message':'Der Termin wurde geändert. Bitte neu laden.'},409)
+        item = current
+        ends_at = add_elapsed(starts_at, item.reservation_for(service))
+        time_changed = starts_at != item.starts_at
+        service_changed = service.pk != item.service_id
+        if status in {'new', 'confirmed'} and (time_changed or service_changed or staff.pk != item.staff_id
+                                              or item.status not in {'new','confirmed'}):
+            if BlockedPeriod.objects.filter(
+                staff=staff, starts_at__lt=ends_at, ends_at__gt=starts_at,
+            ).exclude(reason__startswith='[NOTE]').exists():
+                return _private({"ok": False, "error": "appointment_conflict", "message": "Die gewählte Zeit ist gesperrt."}, 409)
+        if service_changed:
+            item.treatment_minutes_at_booking = service.duration_minutes
+        item.service = service
+        item.staff = staff
+        item.customer = customer
+        item.starts_at = starts_at
+        item.ends_at = ends_at
+        item.status = status
+        if time_changed:
+            item.reminder_1h_sent_at = None
+            item.reminder_1h_admin_email_sent_at = None
+            item.reminder_1h_admin_push_sent_at = None
+        try:
+            item.full_clean()
+            item.save()
+        except ValidationError as exc:
+            return _private({"ok": False, "error": "appointment_conflict", "message": "; ".join(exc.messages)}, 409)
     notify_admin_changed(item, previous)
     return _private({"ok": True, "appointment": _appointment_payload(item)})
 
@@ -438,18 +449,24 @@ def block_action(request):
         if block and block.simplybook_managed and not independent_mode():
             return _private({"ok": False, "error": "source_block_read_only"}, 409)
         if block:
-            block.delete()
+            with transaction.atomic():
+                StaffMember.objects.select_for_update().get(pk=block.staff_id)
+                block = BlockedPeriod.objects.select_for_update().filter(pk=block.pk, staff_id=block.staff_id).first()
+                if block and data.get('revision') and block_revision(block) != data['revision']:
+                    return _private({'ok':False,'error':'stale_revision','message':'Der Eintrag wurde geändert. Bitte neu laden.'},409)
+                if block:
+                    block.delete()
         return _private({"ok": True, "deleted": True})
     staff = StaffMember.clinical_choices().filter(pk=data.get("staff_id"), active=True).first()
     starts_at = parse_clinic_wall_time(data.get("date"), data.get("start"))
     ends_at = parse_clinic_wall_time(data.get("date"), data.get("end"))
-    if not staff or not starts_at or not ends_at or ends_at <= starts_at or not _is_quarter(starts_at) or not _is_quarter(ends_at):
+    if not staff or not starts_at or not ends_at or ends_at <= starts_at or not valid_period_time(starts_at) or not valid_period_time(ends_at):
         return _private({"ok": False, "error": "invalid_block"}, 400)
     text = str(data.get("text") or ("Notiz" if data.get("kind") == "note" else "Gesperrt"))[:120]
     prefix = "[NOTE][STAFF]" if data.get("kind") == "note" else "[BLOCKNOTE][STAFF]"
     item = create_periods(StaffMember.objects.filter(pk=staff.pk), staff, starts_at, ends_at, f"{prefix} {text}"[:160])
     if not item:
-        return _private({"ok": False, "error":"conflict","message":"In diesem Zeitraum gibt es bereits einen Termin."},409)
+        return _private({"ok": False, "error":"conflict","message":period_conflict([staff.pk], starts_at, ends_at) or "Bitte Kalender neu laden."},409)
     return _private({"ok": True, "block": _block_payload(item)})
 
 

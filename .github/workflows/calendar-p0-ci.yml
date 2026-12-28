@@ -1,7 +1,7 @@
 name: Standalone calendar regression
 on:
   push:
-    branches: [fix/calendar-standalone-p0]
+    branches: [fix/calendar-standalone-p0, fix/standalone-calendar-buffer-20261228]
 permissions:
   contents: read
 jobs:
@@ -44,9 +44,14 @@ jobs:
                   raise OSError('External networking disabled in test suite')
           sys.addaudithook(offline)
           sys.argv = ['manage.py','test','--noinput'] + ['booking.test_'+name for name in (
-              'standalone_mode','calendar_reliability','calendar_four_views','calendar_sheet_correctness',
+              'standalone_mode','admin_mobile_flow','calendar_reliability','calendar_four_views','calendar_sheet_correctness',
               'fast_calendar_and_login','mobile_staff_workspace','admin_notification_routing',
               'simplybook_calendar_writeback','email_cancellation','doctor_read_only','iphone_calendar',
               'mobile_booking_recovery','simplybook_sync_integrity')]
           runpy.run_path('manage.py',run_name='__main__')
           PY
+      - name: Verify the buffer and free gap in Chromium with synthetic records
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          python manage.py test booking.test_populated_calendar_browser --noinput -v 2

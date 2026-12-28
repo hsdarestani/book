@@ -35,6 +35,7 @@ class PopulatedCalendarBrowserTests(StaticLiveServerTestCase):
             ('Calendar Long', first_at(18, 30), 45, 55),
             ('Calendar Overlap', first_at(18, 45), 15, 15),
             ('Calendar Short', first_at(17, 0), 15, 15),
+            ('Buffer', first_at(14, 30), 30, 40),
         ]:
             patient = Customer.objects.create(first_name='Synthetic', last_name=name)
             Appointment.objects.create(staff=staff, service=service, customer=patient, starts_at=begin,
@@ -42,6 +43,8 @@ class PopulatedCalendarBrowserTests(StaticLiveServerTestCase):
                                        treatment_minutes_at_booking=clinical)
         BlockedPeriod.objects.create(staff=staff, starts_at=first_at(10, 0), ends_at=first_at(14, 0),
                                      reason='[BLOCKNOTE][STAFF] Synthetic Block')
+        BlockedPeriod.objects.create(staff=staff, starts_at=first_at(15, 15), ends_at=first_at(15, 30),
+                                     reason='[BLOCKNOTE][STAFF] Pause')
         base = self.live_server_url
         route = base + f'/verwaltung/kalender/?date={day}&staff={staff.pk}'
         screenshots = environ.get('BOOK_QA_SCREENSHOTS')
@@ -121,6 +124,15 @@ class PopulatedCalendarBrowserTests(StaticLiveServerTestCase):
                     expect(page.locator('.sb-day-head')).to_have_count(1)
                     expect(page.locator('.sb-time-axis')).to_have_count(1)
                     expect(page.locator('.sb-calendar-event[data-calendar-start="18:30"]')).to_contain_text('18:30–19:15')
+                    band = page.locator('.sb-calendar-event[data-calendar-start="14:30"] .sb-calendar-buffer')
+                    expect(band).to_contain_text('Pufferzeit 15:00–15:10')
+                    track = page.locator('.sb-day-track').bounding_box()
+                    slot = track['height'] / 600
+                    next_block = page.locator('.sb-calendar-block').filter(has_text='Pause').bounding_box()
+                    box = band.bounding_box()
+                    self.assertAlmostEqual(box['height'], 10 * slot, delta=1)
+                    self.assertAlmostEqual(box['y']-track['y'], 300 * slot, delta=1.5)
+                    self.assertAlmostEqual(next_block['y']-box['y']-box['height'], 5 * slot, delta=1.5)
                     if width == 390:
                         expect(page.locator('.sb-reference-day-label')).to_contain_text('30.12.2026')
                     if screenshots:

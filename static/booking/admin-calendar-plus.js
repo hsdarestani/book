@@ -370,6 +370,13 @@
     const time = document.createElement('small');
     time.textContent = `${data.start}–${data.treatment_end || data.end}${Number(data.buffer_minutes)>0 ? ` · +${data.buffer_minutes} Min. Puffer` : ''}`;
     node.append(customer, service, time);
+    if (Number(data.buffer_percent) > 0) {
+      // Keep treatment and buffer in the same lane and open the same editor.
+      const band = document.createElement('b');
+      band.className = 'sb-calendar-buffer';
+      band.textContent = `Pufferzeit ${data.treatment_end}–${data.end} · ${data.buffer_minutes} Min.`;
+      node.appendChild(band);
+    }
     node.addEventListener('click', (event) => {
       event.preventDefault();
       openDynamicAppointment(data);

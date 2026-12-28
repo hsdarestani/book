@@ -12,7 +12,7 @@ from django.utils.dateparse import parse_date
 from django.utils.html import escape
 from django.views.decorators.http import require_http_methods
 
-from .local_calendar import block_revision, cancel_staff, create_periods, occupied
+from .local_calendar import block_revision, cancel_staff, create_periods, occupied, valid_period_time
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_localtime, parse_clinic_wall_time
 from .models import Appointment, BlockedPeriod, Customer, Service, StaffMember
 from .notifications import appointment_snapshot, notify_admin_changed, notify_admin_deleted, notify_admin_source_changed
@@ -169,7 +169,8 @@ def _block_payload(item):
 def _replace_notice(html, notice):
     messages = {
         'block-stale': 'Der Kalendereintrag wurde inzwischen geändert. Bitte prüfen Sie den aktuellen Stand.',
-        'block-error': 'Bitte prüfen Sie die Uhrzeiten und ob der Zeitraum bereits belegt ist.',
+        'block-error': 'Bitte prüfen Sie die Uhrzeiten. Die Sperrzeit darf keinen Termin und keine Pufferzeit überschneiden.',
+        'note-error': 'Bitte prüfen Sie Zeitraum und Text. Eine Sperrzeit darf keinen Termin und keine Pufferzeit überschneiden.',
         'block-updated': 'Sperrzeit / Notiz wurde aktualisiert.',
         'appointment-updated': 'Termin wurde aktualisiert.',
         'appointment-deleted': 'Termin wurde gelöscht.',
@@ -579,6 +580,8 @@ def _polish_admin_response(
 """
 
     html = html.replace('</body>', block_modal + edit_block_modal + edit_appointment_modal + enhancement + '</body>')
+    if independent_mode():
+        html = re.sub(r'(name="(?:block|note|item)_(?:start|end)" )step="900"', r'\1step="300"', html)
     response.content = html.encode(response.charset or 'utf-8')
     return response
 
@@ -615,7 +618,7 @@ def dashboard_proxy(request):
             return redirect('/verwaltung/kalender/?notice=block-error')
         starts_at = parse_clinic_wall_time(request.POST.get('block_date'), request.POST.get('block_start'))
         ends_at = parse_clinic_wall_time(request.POST.get('block_date'), request.POST.get('block_end'))
-        if not starts_at or not ends_at or ends_at <= starts_at or not _is_quarter(starts_at) or not _is_quarter(ends_at):
+        if not starts_at or not ends_at or ends_at <= starts_at or not valid_period_time(starts_at) or not valid_period_time(ends_at):
             fallback_day = parse_date(request.POST.get('block_date') or '') or clinic_localdate()
             return redirect(_calendar_url(day=fallback_day, view='day', staff_id=selected_staff.pk, notice='block-error'))
 
@@ -645,7 +648,7 @@ def dashboard_proxy(request):
         starts_at = parse_clinic_wall_time(request.POST.get('note_date'), request.POST.get('note_start'))
         ends_at = parse_clinic_wall_time(request.POST.get('note_date'), request.POST.get('note_end'))
         return_view = request.POST.get('return_view') or 'day'
-        if not starts_at or not ends_at or ends_at <= starts_at or not _is_quarter(starts_at) or not _is_quarter(ends_at):
+        if not starts_at or not ends_at or ends_at <= starts_at or not valid_period_time(starts_at) or not valid_period_time(ends_at):
             fallback_day = parse_date(request.POST.get('return_date') or '') or clinic_localdate()
             return redirect(_calendar_url(day=fallback_day, view=return_view, staff_id=selected_staff.pk, notice='note-error'))
 
@@ -681,7 +684,7 @@ def dashboard_proxy(request):
                 view=request.POST.get('return_view') or 'day', staff_id=item.staff_id, notice='simplybook-block-read-only'))
         starts_at = parse_clinic_wall_time(request.POST.get('item_date'), request.POST.get('item_start'))
         ends_at = parse_clinic_wall_time(request.POST.get('item_date'), request.POST.get('item_end'))
-        if not starts_at or not ends_at or ends_at <= starts_at or not _is_quarter(starts_at) or not _is_quarter(ends_at):
+        if not starts_at or not ends_at or ends_at <= starts_at or not valid_period_time(starts_at) or not valid_period_time(ends_at):
             return redirect(_calendar_url(day=clinic_localtime(item.starts_at).date(), view=request.POST.get('return_view') or 'day', staff_id=item.staff_id, notice='block-error', focus_block=item.pk))
 
         scope = request.POST.get('item_scope') or 'staff'
@@ -716,7 +719,8 @@ def dashboard_proxy(request):
                 focus.starts_at, focus.ends_at = starts_at, ends_at
                 focus.save()
         else:
-            focus = create_periods(targets, selected_for_new, starts_at, ends_at, reason, replace=original_group)
+            focus = create_periods(targets, selected_for_new, starts_at, ends_at, reason, replace=original_group,
+                                   expected=block_revision(item))
         if not focus:
             return redirect(_calendar_url(day=clinic_localtime(item.starts_at).date(),staff_id=item.staff_id,notice='block-error'))
         return redirect(_calendar_url(day=clinic_localtime(focus.starts_at).date(), view=request.POST.get('return_view') or 'day', staff_id=focus.staff_id, notice='block-updated', focus_block=focus.pk))
@@ -734,7 +738,12 @@ def dashboard_proxy(request):
                 staff_id=staff_id, notice='simplybook-block-read-only'))
         if independent_mode() and request.POST.get('item_revision') and block_revision(item) != request.POST['item_revision']:
             return redirect('/verwaltung/kalender/?notice=block-stale')
-        _period_group(item).delete()
+        with transaction.atomic():
+            group = _period_group(item)
+            rows = list(group.order_by('pk').select_for_update())
+            if not any(block_revision(row) == block_revision(item) for row in rows):
+                return redirect('/verwaltung/kalender/?notice=block-stale')
+            BlockedPeriod.objects.filter(pk__in=[row.pk for row in rows]).delete()
         return redirect(_calendar_url(day=day, view=request.POST.get('return_view') or 'day', staff_id=staff_id, notice='block-deleted'))
 
     if request.method == 'POST' and action == 'edit_appointment':
@@ -780,40 +789,47 @@ def dashboard_proxy(request):
         ):
             return redirect(_calendar_url(day=old_day, view=request.POST.get('return_view') or 'day', staff_id=old_staff_id, notice='appointment-edit-error', focus_appointment=appointment.pk))
 
-        ends_at = add_elapsed(starts_at, appointment.reservation_for(service))
-        if status in {'new', 'confirmed'}:
-            conflict = Appointment.objects.filter(
-                staff=staff,
-                status__in=['new', 'confirmed'],
-                starts_at__lt=ends_at,
-                ends_at__gt=starts_at,
-            ).exclude(pk=appointment.pk).exists()
-            blocked = BlockedPeriod.objects.filter(
-                staff=staff,
-                starts_at__lt=ends_at,
-                ends_at__gt=starts_at,
-            ).exclude(reason__startswith='[NOTE]').exists()
-            if conflict or blocked:
-                return redirect(_calendar_url(day=old_day, view=request.POST.get('return_view') or 'day', staff_id=old_staff_id, notice='appointment-edit-error', focus_appointment=appointment.pk))
+        with transaction.atomic():
+            list(StaffMember.objects.filter(pk__in=[old_staff_id,staff.pk]).order_by('pk').select_for_update())
+            current = Appointment.objects.select_for_update().filter(pk=appointment.pk,staff_id=old_staff_id).first()
+            expected = request.POST.get('appointment_revision') or appointment.updated_at.isoformat()
+            if not current or current.updated_at.isoformat() != expected or current.status == 'cancelled':
+                return redirect(_calendar_url(day=old_day,staff_id=old_staff_id,notice='appointment-edit-error'))
+            appointment = current
+            ends_at = add_elapsed(starts_at, appointment.reservation_for(service))
+            if status in {'new', 'confirmed'}:
+                conflict = Appointment.objects.filter(
+                    staff=staff,
+                    status__in=['new', 'confirmed'],
+                    starts_at__lt=ends_at,
+                    ends_at__gt=starts_at,
+                ).exclude(pk=appointment.pk).exists()
+                blocked = BlockedPeriod.objects.filter(
+                    staff=staff,
+                    starts_at__lt=ends_at,
+                    ends_at__gt=starts_at,
+                ).exclude(reason__startswith='[NOTE]').exists()
+                if conflict or blocked:
+                    return redirect(_calendar_url(day=old_day, view=request.POST.get('return_view') or 'day', staff_id=old_staff_id, notice='appointment-edit-error', focus_appointment=appointment.pk))
 
-        time_changed = starts_at != appointment.starts_at
-        if service.pk != appointment.service_id:
-            appointment.treatment_minutes_at_booking = service.duration_minutes
-        appointment.service = service
-        appointment.staff = staff
-        appointment.customer = customer
-        appointment.starts_at = starts_at
-        appointment.ends_at = ends_at
-        appointment.status = status
-        if time_changed:
-            appointment.reminder_1h_sent_at = None
-            appointment.reminder_1h_admin_email_sent_at = None
-            appointment.reminder_1h_admin_push_sent_at = None
-        try:
-            appointment.full_clean()
-            appointment.save(update_fields=['service', 'staff', 'customer', 'starts_at', 'ends_at', 'treatment_minutes_at_booking', 'status', 'reminder_1h_sent_at', 'reminder_1h_admin_email_sent_at', 'reminder_1h_admin_push_sent_at', 'updated_at'])
-        except ValidationError:
-            return redirect(_calendar_url(day=old_day, view=request.POST.get('return_view') or 'day', staff_id=old_staff_id, notice='appointment-edit-error', focus_appointment=appointment.pk))
+            time_changed = starts_at != appointment.starts_at
+            if service.pk != appointment.service_id:
+                appointment.treatment_minutes_at_booking = service.duration_minutes
+            appointment.service = service
+            appointment.staff = staff
+            appointment.customer = customer
+            appointment.starts_at = starts_at
+            appointment.ends_at = ends_at
+            appointment.status = status
+            if time_changed:
+                appointment.reminder_1h_sent_at = None
+                appointment.reminder_1h_admin_email_sent_at = None
+                appointment.reminder_1h_admin_push_sent_at = None
+            try:
+                appointment.full_clean()
+                appointment.save(update_fields=['service', 'staff', 'customer', 'starts_at', 'ends_at', 'treatment_minutes_at_booking', 'status', 'reminder_1h_sent_at', 'reminder_1h_admin_email_sent_at', 'reminder_1h_admin_push_sent_at', 'updated_at'])
+            except ValidationError:
+                return redirect(_calendar_url(day=old_day, view=request.POST.get('return_view') or 'day', staff_id=old_staff_id, notice='appointment-edit-error', focus_appointment=appointment.pk))
         notify_admin_changed(appointment, previous)
         return redirect(_calendar_url(day=clinic_localtime(appointment.starts_at).date(), view=request.POST.get('return_view') or 'day', staff_id=appointment.staff_id, notice='appointment-updated', focus_appointment=appointment.pk))
 
@@ -834,7 +850,7 @@ def dashboard_proxy(request):
             return redirect('/verwaltung/einstellungen/?notice=block-error')
         starts_at = parse_clinic_wall_time(request.POST.get('block_date'), request.POST.get('block_start'))
         ends_at = parse_clinic_wall_time(request.POST.get('block_date'), request.POST.get('block_end'))
-        if not starts_at or not ends_at or ends_at <= starts_at or not _is_quarter(starts_at) or not _is_quarter(ends_at):
+        if not starts_at or not ends_at or ends_at <= starts_at or not valid_period_time(starts_at) or not valid_period_time(ends_at):
             return redirect(f'/verwaltung/einstellungen/?staff={selected_staff.pk}&notice=block-error')
         item = create_periods(staff_qs.filter(pk=selected_staff.pk), selected_staff, starts_at, ends_at,
                               (request.POST.get('block_reason') or 'Gesperrt').strip()[:160])

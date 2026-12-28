@@ -62,6 +62,25 @@ class WorkspaceTests(TestCase):
         data.setdefault('key', str(uuid4()))
         return self.client.post('/api/mobile/staff/'+endpoint+'/', json.dumps(data), content_type='application/json')
 
+    def test_administrative_blocks_can_nest_but_patient_overlap_is_rejected(self):
+        parent = BlockedPeriod.objects.create(
+            staff=self.doctor,
+            starts_at=timezone.make_aware(datetime.combine(self.day, time(16))),
+            ends_at=timezone.make_aware(datetime.combine(self.day, time(17))),
+            reason='[BLOCKNOTE][STAFF] Elternblock',
+        )
+        nested = self.post('block', operation='create', staff_id=self.doctor.pk,
+                           date=self.day.isoformat(), start='16:30', end='16:45',
+                           kind='note', text='Rückruf')
+        self.assertEqual(nested.status_code, 200, nested.content)
+        self.assertEqual(BlockedPeriod.objects.filter(staff=self.doctor).filter(
+            starts_at__lt=parent.ends_at, ends_at__gt=parent.starts_at).count(), 2)
+        patient_overlap = self.post('appointment', operation='create', staff_id=self.doctor.pk,
+                                    service_id=self.service.pk, customer_id=self.patient.pk,
+                                    date=self.day.isoformat(), start='16:30', end='17:00',
+                                    status='confirmed')
+        self.assertEqual(patient_overlap.status_code, 409)
+
     def test_calendar_with_no_bearer_is_unauthorized(self):
         with patch('booking.mobile_staff_api._verify', return_value=(None,401)):
             self.assertEqual(self.client.get('/api/mobile/staff/catalog/').status_code, 401)

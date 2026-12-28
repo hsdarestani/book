@@ -13,7 +13,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from .operating_mode import independent_mode
-from .local_calendar import cancel_staff, create_periods, occupied
+from .local_calendar import block_revision, cancel_staff, create_periods, occupied, valid_period_time
 from .clinical_time import add_elapsed
 from .models import Appointment, BlockedPeriod, DailyAvailabilityOverride, WorkingHour
 from .customer_identity import resolve_patient_identity
@@ -102,11 +102,19 @@ def _change_appointment(staff, post):
                    .filter(pk=int(appointment_id), staff_id=staff.pk).first())
     if not appointment:
         raise ValidationError('Termin nicht gefunden.')
+    if post.get('appointment_revision') and appointment.updated_at.isoformat() != post['appointment_revision']:
+        raise ValidationError('Der Termin wurde geändert. Bitte neu laden.')
     previous = appointment_snapshot(appointment)
     if post.get('action') == 'status':
         status = str(post.get('status') or '')
         if status not in {value for value, _ in Appointment.STATUS}:
             raise ValidationError('Ungültiger Status.')
+        if appointment.status == 'cancelled':
+            raise ValidationError('Der Termin wurde bereits abgesagt.')
+        if status in ('new','confirmed') and appointment.status not in ('new','confirmed') and BlockedPeriod.objects.filter(
+                staff=staff, starts_at__lt=appointment.ends_at, ends_at__gt=appointment.starts_at
+        ).exclude(reason__startswith='[NOTE]').exists():
+            raise ValidationError('Die gewählte Zeit ist gesperrt.')
         appointment.status = status
     else:
         if appointment.status == 'cancelled':
@@ -147,19 +155,27 @@ def _save_full_week(staff, post):
         item.save()
 
 
+def _period_time(value):
+    clock = parse_time(str(value or ''))
+    return clock if valid_period_time(clock) else None
+
+
 def _calendar_block(staff, post):
     action = post.get('action')
     if action in {'delete_calendar_item', 'delete_block'}:
         ident = str(post.get('block_id') or '')
         if not ident.isdigit():
             raise ValidationError('Sperrzeit nicht gefunden.')
-        changed = BlockedPeriod.objects.filter(pk=int(ident), staff_id=staff.pk).delete()
+        row = BlockedPeriod.objects.select_for_update().filter(pk=int(ident),staff_id=staff.pk).first()
+        if not row or (post.get('item_revision') and block_revision(row) != post['item_revision']):
+            raise ValidationError('Dieser Eintrag wurde geändert. Bitte neu laden.')
+        changed = row.delete()
         if not changed[0]:
             raise ValidationError('Sperrzeit nicht gefunden.')
         return
     block_date = parse_date(str(post.get('block_date') or post.get('note_date') or post.get('date') or ''))
-    start = _time(post.get('block_start') or post.get('note_start'))
-    end = _time(post.get('block_end') or post.get('note_end'))
+    start = _period_time(post.get('block_start') or post.get('note_start'))
+    end = _period_time(post.get('block_end') or post.get('note_end'))
     if not block_date or not start or not end or end <= start:
         raise ValidationError('Bitte gültige Sperrzeit angeben.')
     if block_date < timezone.localdate() - timedelta(days=730) or block_date > timezone.localdate() + timedelta(days=730):
@@ -190,7 +206,9 @@ def _edit_own_block(staff, post):
     if not item:
         raise ValidationError('Eintrag nicht gefunden.')
     day = parse_date(str(post.get('item_date') or ''))
-    start, end = _time(post.get('item_start')), _time(post.get('item_end'))
+    if post.get('item_revision') and block_revision(item) != post['item_revision']:
+        raise ValidationError('Dieser Eintrag wurde geändert. Bitte neu laden.')
+    start, end = _period_time(post.get('item_start')), _period_time(post.get('item_end'))
     if not day or not start or not end or end <= start:
         raise ValidationError('Ungültiger Zeitraum.')
     kind = str(post.get('item_kind') or '')
@@ -216,6 +234,8 @@ def _edit_own_appointment(staff, post):
             .filter(pk=int(ident), staff_id=staff.pk).first())
     if not item:
         raise ValidationError('Termin nicht gefunden.')
+    if post.get('appointment_revision') and item.updated_at.isoformat() != post['appointment_revision']:
+        raise ValidationError('Der Termin wurde geändert. Bitte neu laden.')
     if str(post.get('appointment_staff_id') or staff.pk) != str(staff.pk):
         raise ValidationError('Andere Ärzte sind nicht zugelassen.')
     patient_id = str(post.get('customer_id') or '')
@@ -263,6 +283,8 @@ def _delete_own_appointment(staff, post):
             .filter(pk=int(ident), staff_id=staff.pk).first())
     if not item:
         raise ValidationError('Termin nicht gefunden.')
+    if post.get('appointment_revision') and item.updated_at.isoformat() != post['appointment_revision']:
+        raise ValidationError('Der Termin wurde geändert. Bitte neu laden.')
     transaction.on_commit(lambda appointment=item: notify_admin_deleted(appointment))
     item.delete()
 

@@ -18,7 +18,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_http_methods
 
 from .operating_mode import independent_mode
-from .local_calendar import cancel_staff
+from .local_calendar import cancel_staff, create_periods, visible_buffer_percent
 from .simplybook_writeback import source_managed
 from .simplybook_calendar import source_staff
 from .emails import send_customer_booking_email
@@ -96,7 +96,7 @@ def _calendar_position(starts_at, ends_at):
     end_minute = min(CALENDAR_END_HOUR * 60, local_end.hour * 60 + local_end.minute)
     total = (CALENDAR_END_HOUR - CALENDAR_START_HOUR) * 60
     top = max(0, ((start_minute - CALENDAR_START_HOUR * 60) / total) * 100)
-    height = max(1.6, ((max(end_minute, start_minute + 10) - start_minute) / total) * 100)
+    height = max(0, ((end_minute - start_minute) / total) * 100)
     return round(top, 4), round(height, 4)
 
 
@@ -325,12 +325,10 @@ def dashboard(request):
             ends_at = parse_clinic_wall_time(request.POST.get('block_date'), request.POST.get('block_end'))
             if not starts_at or not ends_at or ends_at <= starts_at:
                 return redirect(f'/verwaltung/?staff={selected_staff.pk}&notice=block-error#einstellungen')
-            BlockedPeriod.objects.create(
-                staff=selected_staff,
-                starts_at=starts_at,
-                ends_at=ends_at,
-                reason=(request.POST.get('block_reason') or '').strip()[:160],
-            )
+            reason = (request.POST.get('block_reason') or 'Gesperrt').strip()[:120]
+            if not create_periods(staff_qs.filter(pk=selected_staff.pk), selected_staff, starts_at, ends_at,
+                                  '[BLOCKNOTE][STAFF] ' + reason):
+                return redirect(f'{calendar_return}&notice=block-error')
             return redirect(f'/verwaltung/?staff={selected_staff.pk}&notice=block#einstellungen')
 
         if action == 'delete_block' and selected_staff:
@@ -359,11 +357,7 @@ def dashboard(request):
                 targets = staff_qs.filter(pk=selected_staff.pk)
             elif scope == 'service' and service_id:
                 targets = staff_qs.filter(services__pk=service_id).distinct()
-            created = 0
-            for member in targets:
-                BlockedPeriod.objects.create(staff=member, starts_at=starts_at, ends_at=ends_at, reason=reason)
-                created += 1
-            if not created:
+            if not create_periods(targets, selected_staff, starts_at, ends_at, reason):
                 return redirect(f'{calendar_return}&notice=note-error')
             return redirect(f'{calendar_return}&notice=note')
 
@@ -465,8 +459,21 @@ def dashboard(request):
             allowed = {item[0] for item in Appointment.STATUS}
             if status not in allowed:
                 return HttpResponseBadRequest('Ungültiger Status')
-            appointment.status = status
-            appointment.save(update_fields=['status', 'updated_at'])
+            with transaction.atomic():
+                StaffMember.objects.select_for_update().get(pk=appointment.staff_id)
+                current = Appointment.objects.select_for_update().filter(pk=appointment.pk,staff_id=appointment.staff_id).first()
+                expected = request.POST.get('appointment_revision') or appointment.updated_at.isoformat()
+                if not current or current.updated_at.isoformat() != expected or current.status == 'cancelled':
+                    return redirect('/verwaltung/kalender/?notice=appointment-edit-error')
+                appointment = current
+                if status in ('new','confirmed') and appointment.status not in ('new','confirmed'):
+                    if (BlockedPeriod.objects.filter(staff_id=appointment.staff_id, starts_at__lt=appointment.ends_at,
+                        ends_at__gt=appointment.starts_at).exclude(reason__startswith='[NOTE]').exists() or
+                        Appointment.objects.filter(staff_id=appointment.staff_id, status__in=('new','confirmed'),
+                        starts_at__lt=appointment.ends_at, ends_at__gt=appointment.starts_at).exclude(pk=appointment.pk).exists()):
+                        return redirect('/verwaltung/kalender/?notice=appointment-edit-error')
+                appointment.status = status
+                appointment.save(update_fields=['status', 'updated_at'])
             notify_admin_changed(appointment, previous)
             suffix = f'&staff={selected_staff.pk}' if selected_staff else ''
             return redirect(f'/verwaltung/?notice=appointment{suffix}#termine')
@@ -601,14 +608,15 @@ def dashboard(request):
         for item in calendar_appointments:
             if item.ends_at <= visible_start or item.starts_at >= visible_end:
                 continue
-            top, height = _calendar_position(item.starts_at, item.ends_at)
-            appointments_for_day.append({'item': item, 'top': top, 'height': height})
+            top, height = _calendar_position(max(item.starts_at, visible_start), min(item.ends_at, visible_end))
+            appointments_for_day.append({'item': item, 'top': top, 'height': height,
+                                          'buffer_percent': visible_buffer_percent(item, visible_start, visible_end)})
 
         blocks_for_day = []
         for block in calendar_blocks:
             if block.ends_at <= visible_start or block.starts_at >= visible_end:
                 continue
-            top, height = _calendar_position(block.starts_at, block.ends_at)
+            top, height = _calendar_position(max(block.starts_at, visible_start), min(block.ends_at, visible_end))
             blocks_for_day.append({
                 'item': block,
                 'top': top,
@@ -651,12 +659,13 @@ def dashboard(request):
             appointments = []
             for item in group_appointments:
                 if item.ends_at > visible_start and item.starts_at < visible_end:
-                    top, height = _calendar_position(item.starts_at, item.ends_at)
-                    appointments.append({'item': item, 'top': top, 'height': height})
+                    top, height = _calendar_position(max(item.starts_at, visible_start), min(item.ends_at, visible_end))
+                    appointments.append({'item': item, 'top': top, 'height': height,
+                                          'buffer_percent': visible_buffer_percent(item, visible_start, visible_end)})
             blocks = []
             for item in group_blocks:
                 if item.ends_at > visible_start and item.starts_at < visible_end:
-                    top, height = _calendar_position(item.starts_at, item.ends_at)
+                    top, height = _calendar_position(max(item.starts_at, visible_start), min(item.ends_at, visible_end))
                     blocks.append({
                         'item': item, 'top': top, 'height': height,
                         'kind': _calendar_block_kind(item.reason),

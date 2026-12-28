@@ -46,6 +46,107 @@ class LocalCalendarTests(TestCase):
         return Appointment.objects.create(staff=self.member, service=service, customer=customer, source='admin',
             status='new', starts_at=start, ends_at=start+timedelta(minutes=30), **kw)
 
+    def test_december_buffer_appointment_and_period_lifecycle(self):
+        from datetime import date, time
+        from .models import WorkingHour
+        day = '2026-12-30'
+        service = Service.objects.create(name='Synthetic', slug='synthetic-reservation', duration_minutes=30,
+                                         buffer_minutes=10, active=True, bookable=True)
+        self.member.services.add(service)
+        WorkingHour.objects.create(staff=self.member, weekday=date.fromisoformat(day).weekday(),
+                                   start_time=time(10), end_time=time(19))
+        patient = Customer.objects.create(first_name='Synthetic', last_name='Calendar', email='buffer@example.invalid')
+        def read():
+            data = self.client.get('/api/mobile/staff/calendar/', {'start': day, 'days': 1}).json()
+            return {key: [row for row in data[key] if row['staff_id'] == self.member.pk]
+                    for key in ('appointments','blocks','buffers')}
+
+        booking = dict(operation='create', staff_id=self.member.pk, service_id=service.pk,
+                       customer_id=patient.pk, date=day, start='14:30', key=str(uuid4()))
+        with patch('booking.mobile_staff_api.send_customer_booking_email') as email, \
+                patch('booking.mobile_staff_api.notify_admin_created') as admin, \
+                self.captureOnCommitCallbacks(execute=True):
+            ident = self.send('appointment', booking)['id']
+            self.assertTrue(self.send('appointment', booking)['replayed'])
+        email.assert_called_once()
+        admin.assert_called_once()
+        self.send('appointment', dict(booking, key=str(uuid4()), start='15:00'), 409)
+        pause = dict(self.block, date=day, start='15:15', end='15:30')
+        self.send('block', pause)
+        data = read()
+        self.assertEqual(len(data['appointments']), 1)
+        self.assertEqual(len(data['blocks']), 1)
+        self.assertEqual(len(data['buffers']), 1)
+        appt, buffer = data['appointments'][0], data['buffers'][0]
+        self.assertEqual((appt['treatment_minutes'], appt['buffer_minutes'], appt['end']), (30,10,'15:10'))
+        self.assertEqual((buffer['appointment_id'],buffer['start'],buffer['end']), (ident,'15:00','15:10'))
+        denied = self.send('block', dict(pause, key=str(uuid4()),start='15:00',end='15:15'),409)
+        self.assertIn('Pufferzeit',denied['message'])
+        self.assertIn('15:10',denied['message'])
+        self.send('block', dict(pause, key=str(uuid4()),start='15:05',end='15:15'),409)
+        self.send('block', dict(pause, key=str(uuid4()),start='15:11',end='15:15'),400)
+
+        gap = dict(pause, key=str(uuid4()), start='15:10', end='15:15')
+        block_id = self.send('block', gap)['id']
+        self.assertTrue(self.send('block', gap)['replayed'])
+        def period(pk):
+            return next(row for row in read()['blocks'] if row['id']==pk)
+        rev = period(block_id)['revision']
+        edit = dict(gap, key=str(uuid4()), operation='update', id=block_id, text='Neu', revision=rev)
+        self.send('block',edit)
+        self.send('block',dict(edit, key=str(uuid4()), operation='delete'),409)
+        self.send('block',dict(edit, key=str(uuid4()), operation='delete',revision=period(block_id)['revision']))
+        note = dict(pause,key=str(uuid4()),kind='note',text='Rückruf')
+        note_id = self.send('block',note)['id']
+        note_edit = dict(note,key=str(uuid4()),operation='update',id=note_id,
+                         text='Prüfen', revision=period(note_id)['revision'])
+        self.send('block',note_edit)
+        self.assertEqual(period(note_id)['text'],'Prüfen')
+        self.send('block',dict(note_edit,operation='delete',key=str(uuid4()),revision=period(note_id)['revision']))
+        move = dict(booking, key=str(uuid4()), operation='update', id=ident, start='15:30',
+                    status='confirmed', revision=appt['revision'])
+        self.send('appointment',move)
+        self.send('appointment',dict(move,key=str(uuid4()),start='16:00'),409)
+        moved = read()['appointments'][0]
+        self.assertEqual((moved['start'],moved['end']), ('15:30','16:10'))
+        cancel = dict(operation='cancel',key=str(uuid4()),id=ident,revision=moved['revision'])
+        self.send('appointment',cancel)
+        self.assertTrue(self.send('appointment',cancel)['replayed'])
+        self.assertFalse(read()['appointments'])
+        self.assertFalse(read()['buffers'])
+        self.assertEqual(len(read()['blocks']),1)
+        self.assertEqual(Appointment.objects.get(pk=ident).status,'cancelled')
+        self.assertEqual(MobileStaffCancellation.objects.filter(appointment_id=ident).count(),1)
+
+    def test_web_gap_and_stale_editor(self):
+        from django.contrib.auth import get_user_model
+        from .local_calendar import block_revision
+        self.client.force_login(get_user_model().objects.create_user(username='synthetic-web', is_staff=True, is_superuser=True))
+        session=self.client.session
+        session['aplus_app_admin']=True
+        session.save()
+        url='/verwaltung/kalender/'
+        item=self.appointment(treatment_minutes_at_booking=20)
+        item.ends_at += timedelta(minutes=10)
+        item.save()
+        payload=dict(staff_id=self.member.pk,block_date=self.block['date'],block_start='10:30',
+                     block_end='10:45',block_scope='staff',action='add_calendar_block')
+        self.assertIn('block-error', self.client.post(url, payload).url)
+        self.assertNotIn('block-error', self.client.post(url, dict(payload,block_start='10:40')).url)
+        period = BlockedPeriod.objects.get(staff=self.member)
+        stale = block_revision(period)
+        period.reason = '[BLOCKNOTE][STAFF] Bearbeitet'
+        period.save()
+        self.assertIn('block-stale', self.client.post(url, dict(action='delete_calendar_item',
+                      staff_id=self.member.pk,block_id=period.pk,item_revision=stale)).url)
+        self.assertTrue(BlockedPeriod.objects.filter(pk=period.pk).exists())
+        self.assertIn('appointment-edit-error', self.client.post(url, dict(action='edit_appointment',
+                      appointment_id=item.pk,appointment_staff_id=self.member.pk,service_id=item.service_id,
+                      customer_id=item.customer_id,appointment_date=self.block['date'],appointment_time='11:00',
+                      status='confirmed',appointment_revision='stale')).url)
+        item.refresh_from_db()
+        self.assertEqual(item.status,'new')
+
     def test_create_update_delete_and_replay(self):
         ident = self.send('block', self.block)['id']
         self.assertTrue(self.send('block', self.block)['replayed'])

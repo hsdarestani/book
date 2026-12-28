@@ -28,7 +28,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from .operating_mode import independent_mode
-from .local_calendar import block_revision, cancel_locked, occupied
+from .local_calendar import block_revision, buffer_payloads, cancel_locked, period_conflict, valid_period_time
 from .app_admin_api import _day_bounds, _private as _staff_private, _service_payload
 from .calendar_admin_api import _block_payload
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_localtime, clinic_wall_time, parse_clinic_wall_time, parse_appointment_start
@@ -287,6 +287,8 @@ def _appointment(item):
         'source_time_supported': item.staff.display_name == ARIANE and item.starts_at > timezone.now()
         and item.status == 'confirmed',
         'treatment_end_at': treatment_end.isoformat(), 'reserved_end_at': end.isoformat(),
+        'buffer_minutes': item.calendar_buffer_minutes,
+        'treatment_minutes': int(item.reserved_duration.total_seconds() // 60) - item.calendar_buffer_minutes,
         'management_system': 'SimplyBook' if source_managed and not independent_mode() else 'Book',
         'credit_pending': hasattr(item, 'mobile_cancellation') and item.mobile_cancellation.completed_at is None,
     }
@@ -377,7 +379,7 @@ def _calendar(request, providers, *, admin):
         'ok': True, 'availability': availability,
         'calendar_editability_contract': CALENDAR_EDITABILITY_CONTRACT,
         'calendar_actor_role': 'admin' if admin else 'doctor',
-        'appointments': appointment_payloads,
+        'appointments': appointment_payloads, 'buffers': list(buffer_payloads(appointments)),
         'blocks': block_payloads,
     })
 
@@ -793,7 +795,7 @@ def _save_appointment(data, actor, providers, previous_item, *, key):
         raise CommandConflict('Der Patient eines bestehenden Termins kann hier nicht geändert werden.')
     defer_source = bool(not independent_mode() and not item and actor['role'] == 'admin' and integrated(service, staff)
                         and os.getenv('MOBILE_ADMIN_DEFER_SOURCE_CHECK') == '1')
-    if schedule_changed:
+    if schedule_changed or (item and item.status not in ('new', 'confirmed') and data.get('status') in ('new', 'confirmed')):
         if item and item.service_id != service.pk:
             raise CommandConflict('Eine Änderung der Behandlung erfordert die Prüfung des Behandlungspakets.')
         if not service.active or not service.bookable:
@@ -868,16 +870,21 @@ def _save_block(data, providers, *, admin):
             ident = item.pk
             item.delete()
             return ident
-    start = _slot(data.get('date'), data.get('start'))
-    end = _slot(data.get('date'), data.get('end'))
+    day = _date(data.get('date')).isoformat()
+    start = parse_clinic_wall_time(day, data.get('start'))
+    end = parse_clinic_wall_time(day, data.get('end'))
+    if not valid_period_time(start) or not valid_period_time(end):
+        raise ValidationError('Bitte Datum und Uhrzeit der Sperrzeit oder Notiz prüfen.')
     text = str(data.get('text') or '').strip()[:120]
     is_note = data.get('kind') == 'note'
     if start >= end or (is_note and not text):
         raise ValidationError('Bitte Zeitraum und Text prüfen.')
     if data.get('kind') not in ('block','note') or '\u2063' in text:
         raise ValidationError('Bitte Art und Text des Eintrags prüfen.')
-    if not is_note and occupied([staff.pk], start, end):
-        raise CommandConflict('In diesem Zeitraum gibt es bereits einen Termin.')
+    if not is_note:
+        conflict = period_conflict([staff.pk], start, end)
+        if conflict:
+            raise CommandConflict(conflict)
     prefix = '[NOTE][STAFF]' if is_note else '[BLOCKNOTE][STAFF]'
     reason = f'{prefix} {text or "Gesperrt"}'
     if not item:

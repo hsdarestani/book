@@ -10,7 +10,7 @@ from django.utils.dateparse import parse_date, parse_time
 from django.views.decorators.http import require_http_methods
 
 from .operating_mode import independent_mode
-from .local_calendar import block_revision
+from .local_calendar import block_revision, buffer_payloads, visible_buffer_percent
 from .clinical_time import CLINIC_TZ, clinic_localdate, clinic_localtime
 from .models import Appointment, BlockedPeriod, DailyAvailabilityOverride, StaffMember
 from .services import effective_working_ranges
@@ -49,14 +49,15 @@ def _calendar_redirect(staff_id, day, notice='hours', *, doctor=False):
     return redirect(f'/verwaltung/kalender/?date={day.isoformat()}&cal_view=day&staff={staff_id}&notice={notice}')
 
 
-def _position(starts_at, ends_at):
+def _position(starts_at, ends_at, window=None):
+    if window:
+        starts_at, ends_at = max(starts_at, window[0]), min(ends_at, window[1])
     local_start = clinic_localtime(starts_at)
     local_end = clinic_localtime(ends_at)
     start_minute = max(CALENDAR_START_MINUTE, local_start.hour * 60 + local_start.minute)
     end_minute = min(CALENDAR_END_MINUTE, local_end.hour * 60 + local_end.minute)
-    visible_end = max(end_minute, start_minute + 10)
     top = max(0, ((start_minute - CALENDAR_START_MINUTE) / CALENDAR_TOTAL_MINUTES) * 100)
-    height = max(1.6, ((visible_end - start_minute) / CALENDAR_TOTAL_MINUTES) * 100)
+    height = max(0, ((end_minute - start_minute) / CALENDAR_TOTAL_MINUTES) * 100)
     return round(top, 4), round(height, 4)
 
 
@@ -105,10 +106,10 @@ def _day_bounds(day):
     return start, start + timedelta(days=1)
 
 
-def _appointment_payload(item):
+def _appointment_payload(item, window=None):
     local_start = clinic_localtime(item.starts_at)
     local_end = clinic_localtime(item.ends_at)
-    top, height = _position(item.starts_at, item.ends_at)
+    top, height = _position(item.starts_at, item.ends_at, window)
     return {
         'id': item.pk,
         'service_id': item.service_id,
@@ -120,7 +121,7 @@ def _appointment_payload(item):
         'end': local_end.strftime('%H:%M'),
         'treatment_end': clinic_localtime(item.calendar_treatment_end).strftime('%H:%M'),
         'buffer_minutes': item.calendar_buffer_minutes,
-        'buffer_percent': item.calendar_buffer_percent,
+        'buffer_percent': visible_buffer_percent(item, *window) if window else item.calendar_buffer_percent,
         'status': item.status,
         'customer_name': item.customer.full_name,
         'service_name': item.service.name,
@@ -133,11 +134,11 @@ def _appointment_payload(item):
     }
 
 
-def _block_payload(item):
+def _block_payload(item, window=None):
     local_start = clinic_localtime(item.starts_at)
     local_end = clinic_localtime(item.ends_at)
     scope, service_id = _scope_from_reason(item.reason)
-    top, height = _position(item.starts_at, item.ends_at)
+    top, height = _position(item.starts_at, item.ends_at, window)
     managed = item.simplybook_managed
     revision = source_revision(item) if notes_enabled() and managed else None
     text = _clean_reason(item.reason)
@@ -210,8 +211,9 @@ def calendar_day(request):
         'ok': True,
         **_payload(staff, day),
         'is_today': day == clinic_localdate(),
-        'appointments': [_appointment_payload(item) for item in appointments],
-        'blocks': [_block_payload(item) for item in blocks],
+        'appointments': [_appointment_payload(item, (start, end)) for item in appointments],
+        'buffers': list(buffer_payloads(appointments)),
+        'blocks': [_block_payload(item, (start, end)) for item in blocks],
     })
 
 

@@ -54,7 +54,7 @@
   function loadCalendarPlus() {
     if (document.querySelector('script[data-admin-calendar-plus]')) return;
     const script = document.createElement('script');
-    script.src = '/static/booking/admin-calendar-plus.js?v=20261228-calendar-p0';
+    script.src = '/static/booking/admin-calendar-plus.js?v=20261228-calendar-p0-buffer';
     script.defer = true;
     script.setAttribute('data-admin-calendar-plus', '1');
     document.head.appendChild(script);
@@ -99,13 +99,16 @@
     return [...document.querySelectorAll('.sb-admin-body input[type="date"]')];
   }
 
-  function snapQuarterHourValue(value) {
+  function timeStep(input) {
+    return input.step === '300' ? 5 : 15;
+  }
+  function snapQuarterHourValue(value, step = 15) {
     const match = /^(\d{1,2}):(\d{2})/.exec(value || '');
     if (!match) return '';
     let total = (Number(match[1]) * 60) + Number(match[2]);
     if (!Number.isFinite(total)) return '';
-    total = Math.round(total / 15) * 15;
-    total = Math.max(0, Math.min((23 * 60) + 45, total));
+    total = Math.round(total / step) * step;
+    total = Math.max(0, Math.min((24 * 60) - step, total));
     return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
   }
 
@@ -163,10 +166,16 @@
 
   function openQuarterPicker(input) {
     const picker = buildQuarterPicker();
-    const snapped = snapQuarterHourValue(input.value);
+    const snapped = snapQuarterHourValue(input.value, timeStep(input));
     const [hour, minute] = snapped ? snapped.split(':') : ['09', '00'];
     picker.querySelector('[data-quarter-hour]').value = hour;
-    picker.querySelector('[data-quarter-minute]').value = minute;
+    const minutePicker = picker.querySelector('[data-quarter-minute]');
+    minutePicker.replaceChildren();
+    for (let m = 0; m < 60; m += timeStep(input)) {
+      const value = String(m).padStart(2, '0');
+      minutePicker.add(new Option(value, value));
+    }
+    minutePicker.value = minute;
     quarterPickerInput = input;
     picker.hidden = false;
     document.body.classList.add('admin-quarter-picker-open');
@@ -176,8 +185,8 @@
     inputs.forEach((input) => {
       if (input.dataset.quarterReady) return;
       input.dataset.quarterReady = '1';
-      input.step = '900';
-      const snapped = snapQuarterHourValue(input.value);
+      input.step = String(timeStep(input) * 60);
+      const snapped = snapQuarterHourValue(input.value, timeStep(input));
       if (snapped) input.value = snapped;
       input.type = 'text';
       input.readOnly = true;
@@ -197,14 +206,14 @@
       inputs.forEach((input) => {
         if (input.dataset.quarterReady) return;
         input.dataset.quarterReady = '1';
-        input.step = '900';
+        input.step = String(timeStep(input) * 60);
         input.classList.add('admin-time-input');
         flatpickr(input, {
           enableTime: true,
           noCalendar: true,
           dateFormat: 'H:i',
           time_24hr: true,
-          minuteIncrement: 15,
+          minuteIncrement: timeStep(input),
           allowInput: false,
           clickOpens: true,
           disableMobile: true,
