@@ -46,7 +46,7 @@ def _items_from_page(payload):
     if isinstance(payload, list):
         return payload
     if not isinstance(payload, dict):
-        return []
+        raise CommandError('Invalid SimplyBook notes page; refusing to remove local blocks.')
     for key in ('data', 'items', 'results', 'result'):
         value = payload.get(key)
         if isinstance(value, list):
@@ -56,17 +56,17 @@ def _items_from_page(payload):
                 nested_value = value.get(nested)
                 if isinstance(nested_value, list):
                     return nested_value
-    return []
+    raise CommandError('Invalid SimplyBook notes page; refusing to remove local blocks.')
 
 
 def _total_pages(payload):
     if not isinstance(payload, dict):
         return None
-    candidates = [payload, payload.get('meta'), payload.get('pagination')]
+    candidates = [payload, payload.get('meta'), payload.get('metadata'), payload.get('pagination')]
     for candidate in candidates:
         if not isinstance(candidate, dict):
             continue
-        for key in ('total_pages', 'pages', 'page_count', 'last_page'):
+        for key in ('total_pages', 'pages', 'pages_count', 'page_count', 'last_page'):
             try:
                 value = int(candidate.get(key) or 0)
             except (TypeError, ValueError):
@@ -83,7 +83,11 @@ def _parse_dt(value, source_tz):
     for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M'):
         try:
             parsed = datetime.strptime(raw, fmt)
-            return parsed.replace(tzinfo=source_tz).astimezone(timezone.get_current_timezone())
+            first = parsed.replace(tzinfo=source_tz, fold=0)
+            second = parsed.replace(tzinfo=source_tz, fold=1)
+            if first.utcoffset() != second.utcoffset():
+                return None
+            return first.astimezone(timezone.get_current_timezone())
         except ValueError:
             pass
     return None
@@ -135,6 +139,7 @@ class Command(BaseCommand):
         headers = {'X-Company-Login': company, 'X-Token': token}
         all_notes = []
         per_page = 100
+        total_pages = None
         for page in range(1, 501):
             query = urllib.parse.urlencode([
                 ('page', page),
@@ -145,9 +150,15 @@ class Command(BaseCommand):
             payload = _request_json(f'{NOTES_URL}?{query}', headers=headers)
             items = _items_from_page(payload)
             all_notes.extend(item for item in items if isinstance(item, dict))
-            total_pages = _total_pages(payload)
-            if (total_pages and page >= total_pages) or len(items) < per_page:
+            reported_pages = _total_pages(payload)
+            if reported_pages is not None:
+                if total_pages is not None and reported_pages != total_pages:
+                    raise CommandError('SimplyBook notes pagination changed; refusing to remove local blocks.')
+                total_pages = reported_pages
+            if (total_pages is not None and page >= total_pages) or (total_pages is None and len(items) < per_page):
                 break
+        else:
+            raise CommandError('SimplyBook notes pagination limit reached; refusing to remove local blocks.')
 
         ariane = StaffMember.objects.filter(display_name='Frau Ariane Regaei').order_by('pk').first()
         if ariane is None:
@@ -167,14 +178,14 @@ class Command(BaseCommand):
                 if note_id in (None, ''):
                     skipped += 1
                     continue
+                marker = _marker(note_id)
+                seen_markers.add(marker)
                 starts_at = _parse_dt(row.get('start_date_time') or row.get('from'), source_tz)
                 ends_at = _parse_dt(row.get('end_date_time') or row.get('to'), source_tz)
                 if not starts_at or not ends_at or ends_at <= starts_at:
                     skipped += 1
                     continue
 
-                marker = _marker(note_id)
-                seen_markers.add(marker)
                 blocked_value = row.get('time_blocked')
                 blocked = blocked_value is True or str(blocked_value).strip().lower() in ('1', 'true', 'yes')
                 prefix = '[BLOCKNOTE][STAFF]' if blocked else '[NOTE][STAFF]'

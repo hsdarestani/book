@@ -124,7 +124,7 @@ class FullManagementSurfaceRegressionTests(TestCase):
     @patch('booking.app_management_views._api')
     def test_patient_wallet_green_finish_is_server_rendered_and_reload_safe(self, api):
         api.side_effect = self._fake_aplus_api
-        finish = 'clinic-patient-wallet-finish-v4.css?v=20261029-v5'
+        finish = 'clinic-patient-wallet-finish-v4.css?v='
         for path in ('/verwaltung/app/patients/', '/verwaltung/app/wallet/'):
             with self.subTest(path=path):
                 for attempt in range(2):  # first render and hard-reload equivalent
@@ -143,7 +143,7 @@ class FullManagementSurfaceRegressionTests(TestCase):
         from django.template.loader import get_template
         # The template source is delivered to every already-authorized viewer,
         # regardless of which valid session mechanism was used.
-        style = 'clinic-patient-wallet-finish-v4.css?v=20261029-v5'
+        style = 'clinic-patient-wallet-finish-v4.css?v='
         for template in ('app_wallet_management.html', 'app_management.html'):
             with self.subTest(template=template):
                 source = get_template('booking/' + template).template.source

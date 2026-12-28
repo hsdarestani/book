@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -9,7 +10,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.utils import timezone
 
-from .models import Appointment, BlockedPeriod, Customer, PatientRecord, Service, StaffMember, WorkingHour
+from .models import Appointment, BlockedPeriod, Customer, DailyAvailabilityOverride, ExternalSyncState, PatientRecord, Service, StaffMember, WorkingHour
 from .services import available_slots
 
 
@@ -150,7 +151,15 @@ class BookingApiTests(TestCase):
         self.service = Service.objects.get(slug='aesthetische-erstberatung')
         self.staff.services.add(self.service)
         slot = self.future_slot()
-        with patch('booking.mobile_api.sync_package', return_value={}), patch('booking.mobile_api.send_booking_emails') as email:
+        DailyAvailabilityOverride.objects.update_or_create(staff=self.staff, date=slot.date(), defaults={
+            'closed': False, 'start_time_1': time(9), 'end_time_1': time(18),
+        })
+        ExternalSyncState.objects.update_or_create(source='simplybook', defaults={'last_success_at': timezone.now()})
+        with patch.dict(os.environ, {'BOOKING_OPERATING_MODE': 'legacy', 'SIMPLYBOOK_OUTBOUND_ENABLED': '1'}), \
+             patch('booking.availability_outage.source_read_cooling_down', return_value=True), \
+             patch('booking.mobile_api.notify_admin_pending_created'), \
+             patch('booking.mobile_api.sync_package', return_value={}), \
+             patch('booking.mobile_api.send_booking_emails') as email:
             response = self.client.post('/api/mobile/booking/', data=json.dumps({
                 'service_id':self.service.pk,'staff_id':self.staff.pk,'starts_at':slot.isoformat()}),content_type='application/json')
             self.assertEqual(response.status_code,201,response.content)
