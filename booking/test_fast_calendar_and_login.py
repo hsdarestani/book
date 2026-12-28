@@ -209,6 +209,26 @@ class FastCalendarDayApiTests(TestCase):
         self.assertTrue(payload['ranges'])
         self.assertIn('no-store', response['Cache-Control'])
 
+    @override_settings(STORAGES=TEST_STORAGES)
+    def test_calendar_exposes_synthetic_buffer_without_creating_block(self):
+        self.service.buffer_minutes = 10
+        self.service.save(update_fields=['buffer_minutes'])
+        self.appointment.ends_at = self.starts_at + timedelta(minutes=40)
+        self.appointment.treatment_minutes_at_booking = 30
+        self.appointment.save(update_fields=['ends_at', 'treatment_minutes_at_booking'])
+        self.client.force_login(self.user)
+        payload = self.client.get('/verwaltung/api/calendar-day/', {
+            'staff': self.staff.pk, 'date': self.day.isoformat(),
+        }).json()
+        self.assertEqual(len(payload['buffers']), 1)
+        buffer = payload['buffers'][0]
+        self.assertEqual((buffer['start'], buffer['end'], buffer['duration_minutes']), ('10:30', '10:40', 10))
+        self.assertFalse(BlockedPeriod.objects.filter(reason__contains='Pufferzeit').exists())
+        html = self.client.get('/verwaltung/kalender/', {
+            'staff': self.staff.pk, 'date': self.day.isoformat(),
+        }).content.decode()
+        self.assertIn('Pufferzeit', html)
+
 
 @override_settings(
     EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
