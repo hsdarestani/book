@@ -572,11 +572,19 @@ def dashboard(request):
             working_segments.append({'top': top, 'height': height, 'label': f'{working.start_time:%H:%M}–{working.end_time:%H:%M}'})
 
         appointments_for_day = []
+        buffers_for_day = []
         for item in calendar_appointments:
             if item.ends_at <= visible_start or item.starts_at >= visible_end:
                 continue
             top, height = _calendar_position(item.starts_at, item.ends_at)
             appointments_for_day.append({'item': item, 'top': top, 'height': height})
+            if item.calendar_buffer_minutes:
+                buffer_start = item.calendar_treatment_end
+                buffer_top, buffer_height = _calendar_position(buffer_start, item.ends_at)
+                buffers_for_day.append({'item': item, 'top': buffer_top, 'height': buffer_height,
+                                        'start': clinic_localtime(buffer_start),
+                                        'end': clinic_localtime(item.ends_at),
+                                        'duration': item.calendar_buffer_minutes})
 
         blocks_for_day = []
         for block in calendar_blocks:
@@ -596,6 +604,7 @@ def dashboard(request):
             'day_name': day_names[day_cursor.weekday()],
             'working_segments': working_segments,
             'appointments': appointments_for_day,
+            'buffers': buffers_for_day,
             'blocks': blocks_for_day,
             'is_today': day_cursor == today,
         })
@@ -623,10 +632,18 @@ def dashboard(request):
                         'label': f'{working.start_time:%H:%M}–{working.end_time:%H:%M}',
                     })
             appointments = []
+            buffers = []
             for item in group_appointments:
                 if item.ends_at > visible_start and item.starts_at < visible_end:
                     top, height = _calendar_position(item.starts_at, item.ends_at)
                     appointments.append({'item': item, 'top': top, 'height': height})
+                    if item.calendar_buffer_minutes:
+                        buffer_start = item.calendar_treatment_end
+                        buffer_top, buffer_height = _calendar_position(buffer_start, item.ends_at)
+                        buffers.append({'item': item, 'top': buffer_top, 'height': buffer_height,
+                                        'start': clinic_localtime(buffer_start),
+                                        'end': clinic_localtime(item.ends_at),
+                                        'duration': item.calendar_buffer_minutes})
             blocks = []
             for item in group_blocks:
                 if item.ends_at > visible_start and item.starts_at < visible_end:
@@ -639,7 +656,7 @@ def dashboard(request):
             return {
                 'date': grouped_day, 'day_name': title, 'column_label': title,
                 'working_segments': working_segments,
-                'appointments': appointments, 'blocks': blocks,
+                'appointments': appointments, 'buffers': buffers, 'blocks': blocks,
                 'is_today': grouped_day == today,
             }
 
