@@ -10,8 +10,8 @@ concurrency:
   group: aesthetic-book-production
   cancel-in-progress: false
 env:
-  BOOK_BASELINE: b6e6bafc2548823e6315832bef004ed8db7e991f
-  BOOK_TARGET: 973537cdf6bc7fe5647a25b60931db3904073647
+  BOOK_BASELINE: 973537cdf6bc7fe5647a25b60931db3904073647
+  BOOK_TARGET: c6dfa53089d9750bb701e344b49c00f00e40aa71
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -19,8 +19,13 @@ jobs:
       - uses: actions/github-script@v7
         with:
           script: |
-            const {data:run}=await github.rest.actions.getWorkflowRun({...context.repo,run_id:52266454123});
-            if(run.path!=='.github/workflows/calendar-p0-ci.yml' || run.head_sha!==process.env.BOOK_TARGET || run.conclusion!=='success') core.setFailed('Pinned PostgreSQL regression required');
+            const expected = [[52297259441,'Standalone calendar regression'],[52297264861,'Calendar iPhone regression (no deploy)'],[52297264885,'Native staff workspace PostgreSQL checks'],[52297265001,'Ariane outbound pilot safety']];
+            for(const [run_id,name] of expected) {
+              const {data:run}=await github.rest.actions.getWorkflowRun({...context.repo,run_id});
+              if(run.name!==name || run.head_sha!==process.env.BOOK_TARGET || run.conclusion!=='success') core.setFailed('Required exact-revision CI failed: '+name);
+            }
+            const {data:ref}=await github.rest.git.getRef({...context.repo,ref:'heads/release/standalone-calendar-buffer-20261228'});
+            if(ref.object.sha!==process.env.BOOK_TARGET) core.setFailed('Exact release branch revision required');
   deploy:
     needs: verify
     environment: production
@@ -111,7 +116,8 @@ jobs:
             git -C "$app" fetch --no-tags origin "$BOOK_TARGET"
             git -C "$app" merge-base --is-ancestor "$BOOK_BASELINE" "$BOOK_TARGET"
             git -C "$app" diff --name-only "$BOOK_BASELINE" "$BOOK_TARGET" | LC_ALL=C sort > "$audit/changed-files"
-            test "$(git -C "$app" rev-parse "$BOOK_TARGET^")" = "$BOOK_BASELINE"
+            test "$(git -C "$app" rev-parse "$BOOK_TARGET~3")" = "$BOOK_BASELINE"
+            test "$(git -C "$app" rev-list --count "$BOOK_BASELINE..$BOOK_TARGET")" = 3
             systemctl is-active --quiet aesthetic-book-alerts.timer
             grep -Eq '^BOOKING_OPERATING_MODE=standalone([[:space:]]|$)' "$env_file"
             LC_ALL=C sort > "$audit/allowed-files" <<'SCOPE'
@@ -121,20 +127,18 @@ jobs:
             booking/calendar_admin_api.py
             booking/doctor_views.py
             booking/local_calendar.py
-            booking/management/commands/deliver_staff_booking_alerts.py
-            booking/management/commands/reconcile_mobile_cancellations.py
-            booking/migrations/0042_standalone_cancellation_delivery.py
-            booking/mobile_api.py
+            booking/management/commands/sync_simplybook_notes.py
             booking/mobile_staff_api.py
-            booking/models.py
-            booking/services.py
-            booking/simplybook_calendar.py
-            booking/simplybook_writeback.py
             booking/test_calendar_reliability.py
-            booking/test_doctor_read_only.py
+            booking/test_fast_calendar_and_login.py
+            booking/test_full_surface_regression.py
+            booking/test_mobile_staff_workspace.py
+            booking/test_populated_calendar_browser.py
+            booking/tests.py
             booking/views.py
             static/booking/admin-calendar-plus.js
             static/booking/admin.js
+            templates/booking/_shared_admin_calendar.html
             templates/booking/dashboard.html
             SCOPE
             diff -u "$audit/allowed-files" "$audit/changed-files"
@@ -203,10 +207,8 @@ jobs:
             plan=executor.migration_plan(executor.loader.graph.leaf_nodes())
             steps=[(m.app_label,m.name,backwards) for m,backwards in plan]
             assert independent_mode() and not notes_enabled()
-            assert steps in ([],[("booking","0042_standalone_cancellation_delivery",False)]), "Unexpected schema changes"
+            assert steps == [], "Unexpected schema changes"
             '
-            # Only an additive nullable column. The previous binary can run against it.
-            runuser -u aestheticbook --preserve-environment -- env PGOPTIONS='-c lock_timeout=5s' "$book_python" manage.py migrate booking 0042 --noinput
             cd "$app"
             code_switched=1
             (umask 022; git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_TARGET")
@@ -224,16 +226,15 @@ jobs:
             systemctl is-active --quiet aesthetic-book-alerts.timer
             echo "BOOK_CALENDAR_DEPLOYED=$BOOK_TARGET"
             if test -x /opt/a-esthetic-mobile/venv/bin/python; then echo MOBILE_RELAY_COLOCATED; fi
-            export SIMPLYBOOK_CALENDAR_WRITEBACK_ENABLED=1 SIMPLYBOOK_ADMIN_WRITEBACK_ENABLED=true
             runuser -u aestheticbook --preserve-environment -- "$book_python" manage.py shell <<'PYTEST'
             import os, json
             from uuid import uuid4
-            from datetime import timedelta
+            from datetime import date, time, timedelta
             from django.db import transaction, connection
             from django.test import RequestFactory
             from django.contrib.auth import get_user_model
             from booking.clinical_time import parse_clinic_wall_time
-            from booking.models import Appointment, BlockedPeriod, Customer, MobileStaffCancellation, Service, StaffMember, MobileStaffCommand
+            from booking.models import Appointment, BlockedPeriod, Customer, MobileStaffCancellation, Service, StaffMember, MobileStaffCommand, WorkingHour
             from booking.simplybook_outbound import ARIANE
             from booking.simplybook_calendar import notes_enabled
             from booking.operating_mode import independent_mode
@@ -289,14 +290,48 @@ jobs:
                 assert appt.status=='cancelled' and appt.simplybook_sync_state=='review'
                 assert MobileStaffCancellation.objects.filter(appointment=appt,admin_pending=True).count()==1
                 assert not read()['appointments'] and not desktop()['appointments']
+                day='2026-12-30'
+                svc.buffer_minutes=10
+                svc.bookable=True
+                svc.save(update_fields=['buffer_minutes','bookable'])
+                WorkingHour.objects.create(staff=staff,weekday=date.fromisoformat(day).weekday(),start_time=time(10),end_time=time(19))
+                start=parse_clinic_wall_time(day,'14:30')
+                item=Appointment.objects.create(customer=person,service=svc,staff=staff,starts_at=start,
+                    ends_at=start+timedelta(minutes=40),status='confirmed',source='admin')
+                for data in (read(),desktop()):
+                    b=next(x for x in data['buffers'] if x['appointment_id']==item.pk)
+                    assert (b['start'],b['end'],b['duration_minutes'])==('15:00','15:10',10)
+                pause=dict(params,date=day,start='15:15',end='15:45',key=str(uuid4()))
+                outer=send('block',pause)['id']
+                conflict=send('block',dict(pause,key=str(uuid4()),start='15:05',end='15:15'),409)
+                assert 'Pufferzeit' in conflict['message'] and '15:10' in conflict['message']
+                gap=send('block',dict(pause,key=str(uuid4()),start='15:10',end='15:15'))['id']
+                nested=send('block',dict(pause,key=str(uuid4()),start='15:20',end='15:30',text='Nested-'+nonce))['id']
+                note=send('block',dict(pause,key=str(uuid4()),kind='note',start='15:25',end='15:35',text='Note-'+nonce))['id']
+                def row(pk):
+                    return next(x for x in read()['blocks'] if x['id']==pk)
+                assert len({outer,gap,nested,note})==4
+                send('block',dict(pause,key=str(uuid4()),operation='update',id=nested,start='15:20',end='15:35',text='Edited-'+nonce,revision=row(nested)['revision']))
+                assert row(nested)['end']=='15:35' and row(outer)['end']=='15:45'
+                send('block',dict(key=str(uuid4()),operation='delete',id=nested,staff_id=staff.pk,revision=row(nested)['revision']))
+                assert {x['id'] for x in read()['blocks']}=={outer,gap,note}
+                assert {x['id'] for x in desktop()['blocks']}=={outer,gap,note}
+                from booking.services import available_slots
+                slots=available_slots(svc,staff,date.fromisoformat(day))
+                assert parse_clinic_wall_time(day,'15:00') not in slots
+                assert parse_clinic_wall_time(day,'15:15') not in slots
+                assert parse_clinic_wall_time(day,'16:00') in slots
+                print('LIVE_DEC30_BUFFER_1500_1510_GAP_1510_1515_NESTED_BLOCK_NOTE_CONFLICT_OK')
                 assert not connection.run_on_commit
                 transaction.set_rollback(True)
             assert not StaffMember.objects.filter(pk=staff.pk).exists()
-            assert not Appointment.objects.filter(public_id=appt.public_id).exists()
+            assert not Appointment.objects.filter(public_id__in=[appt.public_id,item.public_id]).exists()
             assert not MobileStaffCommand.objects.filter(key=params['key']).exists()
             print("SYNTHETIC_LIVE_DATABASE_ROLLBACK_OK date=2027-05-16 interval=09:30-11:30 block=200 edit=200 delete=200 overlap=409 cancel=200 package_jobs=1 duplicates=0 desktop_and_mobile_readback=passed")
             PYTEST
-            curl -fsS --max-time 10 'https://book.a-esthetic.de/static/booking/admin-calendar-plus.js?v=20261228-calendar-p0' > "$audit/calendar.js"
+            curl -fsS --max-time 10 'https://book.a-esthetic.de/static/booking/admin-calendar-plus.js?v=20261228-calendar-p0-buffer' > "$audit/calendar.js"
             cmp "$audit/calendar.js" static/booking/admin-calendar-plus.js
+            curl -fsS --max-time 10 'https://book.a-esthetic.de/static/booking/admin.js?v=20261228-calendar-p0-buffer' > "$audit/admin.js"
+            cmp "$audit/admin.js" static/booking/admin.js
             test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://book.a-esthetic.de/api/mobile/staff/calendar/)" = 401
             echo "CALENDAR_RELEASE_HEALTHY=$BOOK_TARGET"
