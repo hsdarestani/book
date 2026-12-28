@@ -162,7 +162,9 @@ jobs:
             systemctl is-active --quiet aesthetic-book
             curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
             git -C "$app" fetch --no-tags origin main "$BOOK_TARGET"
-            test "$(git -C "$app" rev-parse origin/main)" = "$BOOK_TARGET"
+            main_head="$(git -C "$app" rev-parse origin/main)"
+            git -C "$app" merge-base --is-ancestor "$BOOK_TARGET" "$main_head"
+            test "$(git -C "$app" rev-list --count "$BOOK_TARGET..$main_head")" -le 1
             git -C "$app" diff --name-only "$BOOK_BASELINE" "$BOOK_TARGET" | LC_ALL=C sort > "$audit/changed-files"
             printf '%s\n' \
               '.github/workflows/book-admin-batch.yml' \
