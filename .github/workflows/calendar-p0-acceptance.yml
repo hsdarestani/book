@@ -20,7 +20,7 @@ jobs:
           key: ${{ secrets.SERVER_SSH_KEY }}
           script: |
             set -euo pipefail
-            test "$(git -C /opt/aesthetic-book/app rev-parse HEAD)" = 973537cdf6bc7fe5647a25b60931db3904073647
+            test "$(git -C /opt/aesthetic-book/app rev-parse HEAD)" = c6dfa53089d9750bb701e344b49c00f00e40aa71
             cd /opt/a-esthetic-mobile
             systemctl is-active --quiet aesthetic-book a-esthetic-mobile
             test "$(sha256sum p0_app/mobile_staff_views.py | cut -d' ' -f1)" = 9204476cb9a9c63130dc8b3e80041e40832bf137471948984026e3fb896dfe99
@@ -52,7 +52,7 @@ jobs:
             token=input().strip()
             assert token
             nonce=os.environ['FIXTURE']
-            day='2027-05-16'
+            day='2026-12-30'
             keys=[]
             def call(path,data=None,status=200,direct=False):
                 base='https://book.a-esthetic.de/api/mobile/staff/' if direct else 'https://app.a-esthetic.de/api/mobile/staff/book/'
@@ -83,76 +83,69 @@ jobs:
                 return json.loads(calendar_day(req).content)
 
             assert not BlockedPeriod.objects.filter(reason__contains=nonce).exists()
-            ariane=StaffMember.objects.get(display_name=ARIANE,active=True)
-            start=parse_clinic_wall_time(day,'09:30')
-            end=parse_clinic_wall_time(day,'11:30')
-            window=dict(staff=ariane,starts_at__lt=end,ends_at__gt=start)
-            assert not Appointment.objects.filter(**window,status__in=['new','confirmed']).exists()
-            assert not BlockedPeriod.objects.filter(**window).exists()
-            assert start.weekday()==6
-            data=day_data()
-            assert not any(a['staff_id']==ariane.pk for a in data['appointments']+data['blocks'])
+            # Isolated fixture only: no real staff schedules or patient records are touched.
+            staff=svc=person=appt=None
             try:
-                # Sunday is closed to public bookings. Use a uniquely named temporary record.
-                payload=dict(operation='create',key=key(),staff_id=ariane.pk,date=day,start='09:30',end='11:30',kind='block',text=nonce)
-                ident=call('block/',payload)['id']
-                assert BlockedPeriod.objects.filter(pk=ident,staff=ariane,reason__endswith=nonce).exists()
-                assert call('block/',payload)['replayed']
-                assert call('block/',dict(payload,key=key()))['id']==ident
-                def readback(expected):
-                    connection.close()
-                    for data in (day_data(), day_data(True), web(ariane)):
-                        items=[b for b in data['blocks'] if b['staff_id']==ariane.pk and b['text']==nonce]
-                        assert len(items)==int(bool(expected))
-                        if expected: assert items[0]['end']==expected and items[0]['start']=='09:30'
-                    return next((x for x in day_data()['blocks'] if x['id']==ident),None)
-                current=readback('11:30')
-                update=dict(payload,key=key(),id=ident,operation='update',end='11:15',revision=current['revision'])
-                assert call('block/',update)['id']==ident
-                updated=readback('11:15')
-                delete=dict(key=key(),id=ident,staff_id=ariane.pk,operation='delete',revision=updated['revision'])
-                assert call('block/',delete)['id']==ident
-                assert call('block/',delete)['replayed']
-                assert readback(None) is None
-                print('LIVE_ARIANE_SUNDAY_CREATE_EDIT_DELETE_REFRESH_OK')
                 with transaction.atomic():
-                    staff=StaffMember.objects.create(display_name=nonce)
-                    svc=Service.objects.create(name=nonce,slug=nonce,bookable=False,active=False)
+                    staff=StaffMember.objects.create(display_name=nonce,active=True)
+                    svc=Service.objects.create(name=nonce,slug=nonce,duration_minutes=30,buffer_minutes=10,bookable=False,active=False)
+                    staff.services.add(svc)
                     person=Customer.objects.create(first_name='Synthetic',last_name='Test',email=nonce+'@example.invalid')
-                    appt=Appointment.objects.create(customer=person,service=svc,staff=staff,starts_at=start+timedelta(minutes=30),
-                        ends_at=end,status='confirmed',source='admin',marketing_opt_in=False,idempotency_key=nonce)
-                    # Pre-schedule this synthetic delivery only. The worker must not contact anyone.
-                    MobileStaffCancellation.objects.create(appointment=appt,booking_public_id=appt.public_id,
-                        next_attempt_at=timezone.now()+timedelta(days=1),admin_pending=None)
-                data=day_data()
-                row=next(a for a in data['appointments'] if a['id']==appt.pk)
-                assert row['staff_id']==staff.pk and row['customer_id']==person.pk
-                conflict=call('block/',dict(payload,staff_id=staff.pk,key=key()),409)
-                assert 'Termin' in conflict['message']
-                command=dict(key=key(),operation='cancel',id=appt.pk,revision=row['revision'])
-                assert call('appointment/',command)['id']==appt.pk
-                assert call('appointment/',command)['replayed']
-                assert call('appointment/',dict(command,key=key()))['id']==appt.pk
-                connection.close()
-                appt.refresh_from_db()
-                assert appt.status=='cancelled'
-                for data in (day_data(), day_data(True), web(staff)):
-                    assert not any(a['id']==appt.pk for a in data['appointments'])
-                assert MobileStaffCancellation.objects.filter(appointment=appt,attempts=0).count()==1
-                print('LIVE_SYNTHETIC_CANCEL_REFRESH_HISTORY_OVERLAP_REPLAY_OK')
+                    appt=Appointment.objects.create(customer=person,service=svc,staff=staff,starts_at=parse_clinic_wall_time(day,'14:30'),
+                        ends_at=parse_clinic_wall_time(day,'15:10'),status='confirmed',source='admin',marketing_opt_in=False,idempotency_key=nonce)
+                def filtered(data,name):
+                    return [x for x in data[name] if x['staff_id']==staff.pk]
+                def surfaces():
+                    connection.close()
+                    return (day_data(),day_data(True),web(staff))
+                for data in surfaces():
+                    row=next(x for x in filtered(data,'appointments') if x['id']==appt.pk)
+                    buf=next(x for x in filtered(data,'buffers') if x['appointment_id']==appt.pk)
+                    assert (row['start'],row['end'],buf['start'],buf['end'])==('14:30','15:10','15:00','15:10')
+                pause=dict(operation='create',key=key(),staff_id=staff.pk,date=day,start='15:15',end='15:45',kind='block',text=nonce)
+                outer=call('block/',pause)['id']
+                for data in surfaces():
+                    blocks=filtered(data,'blocks')
+                    assert len(blocks)==1 and blocks[0]['start']=='15:15'
+                denied=call('block/',dict(pause,key=key(),start='15:05',end='15:15'),409)
+                assert 'Pufferzeit' in denied['message'] and '15:10' in denied['message']
+                gap=call('block/',dict(pause,key=key(),start='15:10',end='15:15'))['id']
+                nested=call('block/',dict(pause,key=key(),start='15:20',end='15:30',text='Nested-'+nonce))['id']
+                note=call('block/',dict(pause,key=key(),start='15:25',end='15:35',kind='note',text='Note-'+nonce))['id']
+                def row(pk):
+                    return next(x for x in filtered(day_data(),'blocks') if x['id']==pk)
+                assert len({outer,gap,nested,note})==4
+                edit=dict(pause,key=key(),id=nested,operation='update',start='15:20',end='15:35',text='Edited-'+nonce,revision=row(nested)['revision'])
+                call('block/',edit)
+                assert row(nested)['end']=='15:35' and row(outer)['end']=='15:45'
+                delete=dict(operation='delete',key=key(),id=nested,staff_id=staff.pk,revision=row(nested)['revision'])
+                call('block/',delete)
+                assert call('block/',delete)['replayed']
+                for data in surfaces():
+                    assert {x['id'] for x in filtered(data,'blocks')}=={outer,gap,note}
+                # Remove the temporary note, gap and parent independently.
+                for ident in (note,gap,outer):
+                    call('block/',dict(operation='delete',key=key(),id=ident,staff_id=staff.pk,revision=row(ident)['revision']))
+                for data in surfaces():
+                    assert not filtered(data,'blocks')
+                    assert len(filtered(data,'buffers'))==1
+                print('AUTHENTICATED_LIVE_RELAY_BOOK_WEB_BUFFER_GAP_NESTED_NOTE_CONFLICT_OK')
             finally:
                 with transaction.atomic():
-                    BlockedPeriod.objects.filter(reason__endswith=nonce,staff=ariane).delete()
                     MobileStaffCommand.objects.filter(key__in=keys).delete()
-                    if 'appt' in globals() and appt.pk:
-                        MobileStaffCancellation.objects.filter(appointment_id=appt.pk,booking_public_id=appt.public_id).delete()
-                        Appointment.objects.filter(pk=appt.pk,idempotency_key=nonce,customer=person,staff=staff).delete()
-                        Customer.objects.filter(pk=person.pk,email=nonce+'@example.invalid').delete()
-                        Service.objects.filter(pk=svc.pk,slug=nonce).delete()
+                    if staff is not None and staff.pk:
                         BlockedPeriod.objects.filter(staff=staff,reason__endswith=nonce).delete()
+                    if appt is not None and appt.pk:
+                        Appointment.objects.filter(pk=appt.pk,idempotency_key=nonce,customer=person,staff=staff).delete()
+                    if person is not None and person.pk:
+                        Customer.objects.filter(pk=person.pk,email=nonce+'@example.invalid').delete()
+                    if svc is not None and svc.pk:
+                        Service.objects.filter(pk=svc.pk,slug=nonce).delete()
+                    if staff is not None and staff.pk:
                         StaffMember.objects.filter(pk=staff.pk,display_name=nonce).delete()
-                assert not BlockedPeriod.objects.filter(reason__endswith=nonce).exists()
+                assert not BlockedPeriod.objects.filter(reason__contains=nonce).exists()
                 assert not Appointment.objects.filter(idempotency_key=nonce).exists()
+                assert not StaffMember.objects.filter(display_name=nonce).exists()
                 print('SYNTHETIC_BOOK_CLEANUP_OK')
             BOOK
             chgrp "$(id -gn aestheticbook)" "$work" "$CHECK_SCRIPT"
