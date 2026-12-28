@@ -1,0 +1,302 @@
+name: Guarded standalone calendar production release
+on:
+  push:
+    branches: [ops/standalone-calendar-release-p0]
+    paths: ['.github/workflows/calendar-p0-release.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+env:
+  BOOK_BASELINE: b6e6bafc2548823e6315832bef004ed8db7e991f
+  BOOK_TARGET: 973537cdf6bc7fe5647a25b60931db3904073647
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const {data:run}=await github.rest.actions.getWorkflowRun({...context.repo,run_id:52266454123});
+            if(run.path!=='.github/workflows/calendar-p0-ci.yml' || run.head_sha!==process.env.BOOK_TARGET || run.conclusion!=='success') core.setFailed('Pinned PostgreSQL regression required');
+  deploy:
+    needs: verify
+    environment: production
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy exact tested revision with production lock, encrypted backup, restore rehearsal and rollback
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          BOOK_BASELINE: ${{ env.BOOK_BASELINE }}
+          BOOK_TARGET: ${{ env.BOOK_TARGET }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 30m
+          envs: BOOK_BASELINE,BOOK_TARGET
+          script: |
+            set -Eeuo pipefail
+            app=/opt/aesthetic-book/app
+            env_file=/etc/aesthetic-book.env
+            backups=/opt/aesthetic-book/remediation-rollbacks
+            audit_root=/opt/aesthetic-book/private/calendar-releases
+            audit="$audit_root/$(date +%Y%m%d-%H%M%S)"
+            stage="$(mktemp -d /tmp/aesthetic-book-cutover.XXXXXXXX)"
+            raw=""
+            db_raw=""
+            restore_root=""
+            pg_bindir=""
+            code_switched=0
+            preserved_files=(static/booking/app.js static/booking/meta-pageview.js templates/booking/index.html)
+            umask 077
+            install -d -m 0700 "$backups" "$audit_root" "$audit"
+            cleanup() {
+              rc=$?
+              if (( rc != 0 )); then
+                if (( code_switched )); then
+                  (umask 022; git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_BASELINE") || true
+                  if [[ -s "$audit/preserved-files.sha256" ]]; then
+                    (cd "$app"; sha256sum --check "$audit/preserved-files.sha256") || echo "BOOK_LOCAL_EDITS_REVIEW_REQUIRED"
+                  fi
+                  if [[ -d "$audit/staticfiles.before" ]]; then
+                    rm -rf -- "$app/staticfiles"
+                    cp -a -- "$audit/staticfiles.before" "$app/staticfiles"
+                  fi
+                  systemctl restart aesthetic-book || true
+                fi
+                if test "$(git -C "$app" rev-parse HEAD)" = "$BOOK_BASELINE" && systemctl is-active --quiet aesthetic-book && curl -fsS --retry 5 --retry-connrefused --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null; then
+                  echo "BOOK_STANDALONE_ROLLBACK_BASELINE_HEALTHY=$BOOK_BASELINE"
+                else
+                  echo "BOOK_STANDALONE_ROLLBACK_NEEDS_ATTENTION=$BOOK_BASELINE"
+                fi
+              fi
+              if [[ -n "$restore_root" && -d "$restore_root" ]]; then
+                if [[ -n "$pg_bindir" ]] && runuser -u aestheticbook -- "$pg_bindir/pg_ctl" -D "$restore_root/data" status >/dev/null 2>&1; then
+                  runuser -u aestheticbook -- "$pg_bindir/pg_ctl" -D "$restore_root/data" -m fast -w stop >/dev/null 2>&1 || { echo "ISOLATED_RESTORE_CLEANUP_NEEDS_ATTENTION"; exit "$rc"; }
+                fi
+                rm -rf -- "$restore_root"
+              fi
+              [[ -z "$raw" ]] || rm -f -- "$raw"
+              [[ -z "$db_raw" ]] || rm -f -- "$db_raw"
+              git -C "$app" worktree remove --force "$stage" >/dev/null 2>&1 || true
+              exit "$rc"
+            }
+            trap cleanup EXIT
+            trap 'echo "BOOK_CALENDAR_FAILED_LINE=$LINENO" >&2' ERR
+            exec 9>"$backups/release.lock"
+            flock -n 9
+            test "$(git -C "$app" rev-parse HEAD)" = "$BOOK_BASELINE"
+            # Preserve the three independently audited production-only website changes.
+            # No staged or unexpected tracked edits are permitted.
+            git -C "$app" diff --cached --quiet
+            printf ' M %s\n' "${preserved_files[@]}" | LC_ALL=C sort > "$audit/expected-local-edits"
+            git -C "$app" status --porcelain --untracked-files=no | LC_ALL=C sort > "$audit/actual-local-edits"
+            diff -u "$audit/expected-local-edits" "$audit/actual-local-edits"
+            for file in "${preserved_files[@]}"; do
+              test -f "$app/$file" && test ! -L "$app/$file"
+            done
+            (cd "$app"; sha256sum -- "${preserved_files[@]}") > "$audit/preserved-files.sha256"
+            install -d -m 0700 "$audit/preserved-files"
+            for file in "${preserved_files[@]}"; do
+              install -d -m 0700 "$audit/preserved-files/$(dirname "$file")"
+              cp -a -- "$app/$file" "$audit/preserved-files/$file"
+            done
+            test -f "$env_file" && test ! -L "$env_file"
+            systemctl is-active --quiet aesthetic-book
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+            git -C "$app" fetch --no-tags origin "$BOOK_TARGET"
+            git -C "$app" merge-base --is-ancestor "$BOOK_BASELINE" "$BOOK_TARGET"
+            git -C "$app" diff --name-only "$BOOK_BASELINE" "$BOOK_TARGET" | LC_ALL=C sort > "$audit/changed-files"
+            test "$(git -C "$app" rev-parse "$BOOK_TARGET^")" = "$BOOK_BASELINE"
+            systemctl is-active --quiet aesthetic-book-alerts.timer
+            grep -Eq '^BOOKING_OPERATING_MODE=standalone([[:space:]]|$)' "$env_file"
+            LC_ALL=C sort > "$audit/allowed-files" <<'SCOPE'
+            .github/workflows/calendar-p0-ci.yml
+            booking/admin_views.py
+            booking/app_admin_api.py
+            booking/calendar_admin_api.py
+            booking/doctor_views.py
+            booking/local_calendar.py
+            booking/management/commands/deliver_staff_booking_alerts.py
+            booking/management/commands/reconcile_mobile_cancellations.py
+            booking/migrations/0042_standalone_cancellation_delivery.py
+            booking/mobile_api.py
+            booking/mobile_staff_api.py
+            booking/models.py
+            booking/services.py
+            booking/simplybook_calendar.py
+            booking/simplybook_writeback.py
+            booking/test_calendar_reliability.py
+            booking/test_doctor_read_only.py
+            booking/views.py
+            static/booking/admin-calendar-plus.js
+            static/booking/admin.js
+            templates/booking/dashboard.html
+            SCOPE
+            diff -u "$audit/allowed-files" "$audit/changed-files"
+            git -C "$app" diff --quiet "$BOOK_BASELINE" "$BOOK_TARGET" -- "${preserved_files[@]}"
+            (cd "$app"; sha256sum --check "$audit/preserved-files.sha256")
+            cp -a -- "$app/staticfiles" "$audit/staticfiles.before"
+            git -C "$app" rev-parse HEAD > "$audit/previous-revision"
+            set -a
+            source "$env_file"
+            set +a
+            (umask 022; git -C "$app" worktree add --detach "$stage" "$BOOK_TARGET")
+            chmod 0755 "$stage"
+            runuser -u aestheticbook --preserve-environment -- bash -c "cd '$stage'; /opt/aesthetic-book/venv/bin/python manage.py check"
+            key=/root/.aesthetic-book-backup-key
+            test -s "$key"
+            db_raw="$(mktemp /tmp/aesthetic-book-db.XXXXXXXX.dump)"
+            chown aestheticbook:aestheticbook "$db_raw"
+            runuser -u aestheticbook --preserve-environment -- /opt/aesthetic-book/venv/bin/python - "$stage" "$db_raw" >"$audit/database-backup.log" 2>&1 <<'PY'
+            import os, sys, subprocess
+            sys.path.insert(0, sys.argv[1])
+            os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings")
+            import django
+            django.setup()
+            from django.db import connections
+            cfg = connections["default"].settings_dict
+            if "postgresql" not in cfg["ENGINE"]:
+                raise RuntimeError("Expected PostgreSQL production database")
+            env = os.environ.copy()
+            if cfg.get("PASSWORD"):
+                env["PGPASSWORD"] = str(cfg["PASSWORD"])
+            args = ["pg_dump", "--no-password", "--format=custom", "--file", sys.argv[2], "--dbname", str(cfg["NAME"])]
+            for key, option in (("HOST", "--host"), ("PORT", "--port"), ("USER", "--username")):
+                if cfg.get(key):
+                    args.extend([option, str(cfg[key])])
+            subprocess.run(args, env=env, check=True)
+            PY
+            test -s "$db_raw"
+            openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -in "$db_raw" -out "$audit/postgres.dump.enc" -pass file:"$key"
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$audit/postgres.dump.enc" -pass file:"$key" | cmp -s "$db_raw" -
+            pg_restore --list "$db_raw" > "$audit/postgres-restore-list"
+            test -s "$audit/postgres-restore-list"
+            pg_bindir="$(pg_config --bindir)"
+            test -x "$pg_bindir/initdb" && test -x "$pg_bindir/pg_ctl"
+            restore_root="$(mktemp -d /tmp/aesthetic-book-restore.XXXXXXXX)"
+            chown aestheticbook:aestheticbook "$restore_root"
+            # Separate local-only PostgreSQL instance; never connect restore to the production cluster.
+            runuser -u aestheticbook -- env -i PATH="$pg_bindir:/usr/bin:/bin" HOME="$restore_root" LANG=C "$pg_bindir/initdb" -D "$restore_root/data" -A trust --no-locale >"$audit/isolated-restore.log" 2>&1
+            runuser -u aestheticbook -- env -i PATH="$pg_bindir:/usr/bin:/bin" HOME="$restore_root" LANG=C "$pg_bindir/pg_ctl" -D "$restore_root/data" -l "$restore_root/postgres.log" -o "-h '' -k $restore_root -p 55439" -w start >>"$audit/isolated-restore.log" 2>&1
+            runuser -u aestheticbook -- env -i PATH="$pg_bindir:/usr/bin:/bin" HOME="$restore_root" LANG=C "$pg_bindir/pg_restore" -h "$restore_root" -p 55439 -U aestheticbook -d postgres --exit-on-error --no-owner --no-privileges "$db_raw" >>"$audit/isolated-restore.log" 2>&1
+            restored_count="$(runuser -u aestheticbook -- env -i PATH="$pg_bindir:/usr/bin:/bin" HOME="$restore_root" LANG=C "$pg_bindir/psql" -X -h "$restore_root" -p 55439 -U aestheticbook -d postgres -At -v ON_ERROR_STOP=1 -c 'SELECT count(*) FROM booking_appointment')"
+            [[ "$restored_count" =~ ^[0-9]+$ ]] && test "$restored_count" -gt 0
+            runuser -u aestheticbook -- "$pg_bindir/pg_ctl" -D "$restore_root/data" -m fast -w stop >>"$audit/isolated-restore.log" 2>&1
+            rm -rf -- "$restore_root"
+            restore_root=""
+            rm -f -- "$db_raw"
+            db_raw=""
+            echo "BOOK_DATABASE_BACKUP_VERIFIED=encrypted_roundtrip_isolated_restore appointments=$restored_count"
+            book_python=/opt/aesthetic-book/venv/bin/python
+            cd "$stage"
+            runuser -u aestheticbook --preserve-environment -- "$book_python" manage.py shell -c '
+            from django.db import connection
+            from django.db.migrations.executor import MigrationExecutor
+            from booking.operating_mode import independent_mode
+            from booking.simplybook_calendar import notes_enabled
+            executor=MigrationExecutor(connection)
+            plan=executor.migration_plan(executor.loader.graph.leaf_nodes())
+            steps=[(m.app_label,m.name,backwards) for m,backwards in plan]
+            assert independent_mode() and not notes_enabled()
+            assert steps in ([],[("booking","0042_standalone_cancellation_delivery",False)]), "Unexpected schema changes"
+            '
+            # Only an additive nullable column. The previous binary can run against it.
+            runuser -u aestheticbook --preserve-environment -- env PGOPTIONS='-c lock_timeout=5s' "$book_python" manage.py migrate booking 0042 --noinput
+            cd "$app"
+            code_switched=1
+            (umask 022; git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_TARGET")
+            (cd "$app"; sha256sum --check "$audit/preserved-files.sha256")
+            echo "BOOK_PRODUCTION_LOCAL_EDITS_PRESERVED=3"
+            runuser -u aestheticbook --preserve-environment -- bash -c "umask 022; cd '$app'; /opt/aesthetic-book/venv/bin/python manage.py collectstatic --noinput"
+            systemctl restart aesthetic-book
+            for attempt in {1..12}; do
+              if systemctl is-active --quiet aesthetic-book && curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null; then break; fi
+              sleep 2
+            done
+            systemctl is-active --quiet aesthetic-book
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+            test "$(git rev-parse HEAD)" = "$BOOK_TARGET"
+            systemctl is-active --quiet aesthetic-book-alerts.timer
+            echo "BOOK_CALENDAR_DEPLOYED=$BOOK_TARGET"
+            if test -x /opt/a-esthetic-mobile/venv/bin/python; then echo MOBILE_RELAY_COLOCATED; fi
+            export SIMPLYBOOK_CALENDAR_WRITEBACK_ENABLED=1 SIMPLYBOOK_ADMIN_WRITEBACK_ENABLED=true
+            runuser -u aestheticbook --preserve-environment -- "$book_python" manage.py shell <<'PYTEST'
+            import os, json
+            from uuid import uuid4
+            from datetime import timedelta
+            from django.db import transaction, connection
+            from django.test import RequestFactory
+            from django.contrib.auth import get_user_model
+            from booking.clinical_time import parse_clinic_wall_time
+            from booking.models import Appointment, BlockedPeriod, Customer, MobileStaffCancellation, Service, StaffMember, MobileStaffCommand
+            from booking.simplybook_outbound import ARIANE
+            from booking.simplybook_calendar import notes_enabled
+            from booking.operating_mode import independent_mode
+            from booking.mobile_staff_api import _mutate, _calendar
+            from booking.calendar_admin_api import calendar_day
+
+            assert independent_mode() and not notes_enabled()
+            assert connection.vendor == 'postgresql'
+            day='2027-05-16'
+            nonce=uuid4().hex
+            factory=RequestFactory()
+            with transaction.atomic():
+                staff=StaffMember.objects.create(display_name=ARIANE)
+                staff_qs=StaffMember.objects.filter(pk=staff.pk)
+                actor={'id':int(nonce[:14],16),'role':'admin'}
+                def send(kind, payload, expected=200):
+                    request=factory.post('/',payload,content_type='application/json')
+                    response=_mutate(request,actor,staff_qs,kind)
+                    data=json.loads(response.content)
+                    assert response.status_code==expected, (kind,response.status_code,data.get('error'))
+                    return data
+                def read():
+                    request=factory.get('/',{'start':day,'days':1})
+                    return json.loads(_calendar(request,staff_qs,admin=True).content)
+                def desktop():
+                    request=factory.get('/',{'staff':staff.pk,'date':day})
+                    request.user=get_user_model()(is_active=True,is_staff=True)
+                    return json.loads(calendar_day(request).content)
+                params=dict(key=str(uuid4()),date=day,staff_id=staff.pk,start='09:30',end='11:30',kind='block',operation='create',text=nonce)
+                ident=send('block',params)['id']
+                assert send('block',params)['replayed']
+                assert send('block',dict(params,key=str(uuid4())))['id']==ident
+                assert len(read()['blocks'])==len(desktop()['blocks'])==1
+                rev=read()['blocks'][0]['revision']
+                send('block',dict(params,key=str(uuid4()),id=ident,operation='update',end='11:45',revision=rev))
+                assert desktop()['blocks'][0]['end']==read()['blocks'][0]['end']=='11:45'
+                delete=dict(key=str(uuid4()),operation='delete',id=ident,staff_id=staff.pk,revision=read()['blocks'][0]['revision'])
+                send('block',delete)
+                assert send('block',delete)['replayed']
+                assert not read()['blocks'] and not desktop()['blocks']
+                svc=Service.objects.create(name=nonce,slug='calendar-'+nonce,duration_minutes=30,bookable=False)
+                staff.services.add(svc)
+                person=Customer.objects.create(first_name='Synthetic',last_name='Test',email=nonce+'@example.invalid')
+                start=parse_clinic_wall_time(day,'10:00')
+                appt=Appointment.objects.create(customer=person,service=svc,staff=staff,starts_at=start,
+                    ends_at=start+timedelta(minutes=30),status='new',source='admin',simplybook_sync_state='review')
+                assert 'Termin' in send('block',dict(params,key=str(uuid4())),409)['message']
+                cmd=dict(key=str(uuid4()),operation='cancel',id=appt.pk,revision=read()['appointments'][0]['revision'])
+                send('appointment',cmd)
+                assert send('appointment',cmd)['replayed']
+                send('appointment',dict(cmd,key=str(uuid4())))
+                appt.refresh_from_db()
+                assert appt.status=='cancelled' and appt.simplybook_sync_state=='review'
+                assert MobileStaffCancellation.objects.filter(appointment=appt,admin_pending=True).count()==1
+                assert not read()['appointments'] and not desktop()['appointments']
+                assert not connection.run_on_commit
+                transaction.set_rollback(True)
+            assert not StaffMember.objects.filter(pk=staff.pk).exists()
+            assert not Appointment.objects.filter(public_id=appt.public_id).exists()
+            assert not MobileStaffCommand.objects.filter(key=params['key']).exists()
+            print("SYNTHETIC_LIVE_DATABASE_ROLLBACK_OK date=2027-05-16 interval=09:30-11:30 block=200 edit=200 delete=200 overlap=409 cancel=200 package_jobs=1 duplicates=0 desktop_and_mobile_readback=passed")
+            PYTEST
+            curl -fsS --max-time 10 'https://book.a-esthetic.de/static/booking/admin-calendar-plus.js?v=20261228-calendar-p0' > "$audit/calendar.js"
+            cmp "$audit/calendar.js" static/booking/admin-calendar-plus.js
+            test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://book.a-esthetic.de/api/mobile/staff/calendar/)" = 401
+            echo "CALENDAR_RELEASE_HEALTHY=$BOOK_TARGET"
