@@ -124,6 +124,20 @@ def _appointment(item):
     }
 
 
+def _buffer(item):
+    minutes = item.calendar_buffer_minutes
+    if not minutes:
+        return None
+    starts_at, ends_at = item.calendar_treatment_end, item.ends_at
+    return {
+        'id': f'buffer-{item.pk}', 'appointment_id': item.pk,
+        'staff_id': item.staff_id, 'date': clinic_localtime(starts_at).date().isoformat(),
+        'start': clinic_localtime(starts_at).strftime('%H:%M'),
+        'end': clinic_localtime(ends_at).strftime('%H:%M'),
+        'duration_minutes': minutes, 'label': 'Pufferzeit',
+    }
+
+
 def _block(item, editable):
     # SimplyBook note sync stores its source identifier after an invisible
     # separator. This is read-only provenance, NOT permission to change source.
@@ -189,6 +203,8 @@ def _calendar(request, providers):
         'appointments': [_appointment(item) for item in _appointments(providers)
                          .filter(starts_at__lt=upper, ends_at__gt=lower).exclude(status='cancelled')],
         'blocks': [_block(item, item.pk in editable) for item in blocks],
+        'buffers': [_buffer(item) for item in _appointments(providers).filter(
+            starts_at__lt=upper, ends_at__gt=lower).exclude(status='cancelled') if _buffer(item)],
     })
 
 
