@@ -14,7 +14,8 @@ from booking.models import Appointment, BlockedPeriod, Customer, Service, StaffM
 
 
 @skipUnless(find_spec('playwright'), 'Chromium calendar acceptance')
-@override_settings(STORAGES={
+@override_settings(BOOKING_OPERATING_MODE="standalone",
+                   SESSION_ENGINE="django.contrib.sessions.backends.cache", STORAGES={
     'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
     'staticfiles': {'BACKEND': 'django.contrib.staticfiles.storage.StaticFilesStorage'},
 })
@@ -57,7 +58,7 @@ class PopulatedCalendarBrowserTests(StaticLiveServerTestCase):
                 session = self.client.session
                 session['aplus_app_admin'] = True
                 session.save()
-                cookies[width, mode] = self.client.cookies[settings.SESSION_COOKIE_NAME].value
+                cookies[width, mode] = session.session_key
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True, args=['--no-sandbox'])
             for width, zone in viewports:
@@ -124,16 +125,31 @@ class PopulatedCalendarBrowserTests(StaticLiveServerTestCase):
                     expect(page.locator('.sb-day-head')).to_have_count(1)
                     expect(page.locator('.sb-time-axis')).to_have_count(1)
                     expect(page.locator('.sb-calendar-event[data-calendar-start="18:30"]')).to_contain_text('18:30–19:15')
+                    # Wait for the initial HTML to be replaced by the fast day API.
+                    # A bounding box can become detached midway through that replacement.
+                    expect(page.locator('.sb-calendar-event[data-fast-appointment-id]')).to_have_count(4)
                     band = page.locator('.sb-calendar-event[data-calendar-start="14:30"] .sb-calendar-buffer')
                     expect(band).to_contain_text('Pufferzeit 15:00–15:10')
-                    track = page.locator('.sb-day-track').bounding_box()
-                    slot = track['height'] / 600
-                    next_block = page.locator('.sb-calendar-block').filter(has_text='Pause').bounding_box()
-                    box = band.bounding_box()
-                    self.assertAlmostEqual(box['height'], 10 * slot, delta=1)
-                    self.assertAlmostEqual(box['y']-track['y'], 300 * slot, delta=1.5)
-                    self.assertAlmostEqual(next_block['y']-box['y']-box['height'], 5 * slot, delta=1.5)
+                    # A background calendar refresh can replace all cards between reads.
+                    geometry = band.evaluate("""el => {
+                        const track = el.closest('.sb-day-track')
+                        const block = Array.from(track.querySelectorAll('.sb-calendar-block'))
+                            .find(node => node.textContent.includes('Pause'))
+                        const box = el.getBoundingClientRect()
+                        const rect = track.getBoundingClientRect()
+                        return [rect.height/600, box.height, box.top-rect.top,
+                                block.getBoundingClientRect().top-box.bottom]
+                    }""")
+                    slot, height, start, gap = geometry
+                    self.assertAlmostEqual(height, 10 * slot, delta=1)
+                    self.assertAlmostEqual(start, 300 * slot, delta=1.5)
+                    self.assertAlmostEqual(gap, 5 * slot, delta=1.5)
+                    if screenshots:
+                        band.evaluate('e => e.scrollIntoView({block:"center"})')
+                        page.screenshot(path=Path(screenshots) / f'buffer-{width}.png')
                     if width == 390:
+                        # Verify the rendered form can submit a five-minute period.
+                        self.assertEqual(page.locator('[name="item_start"]').first.get_attribute('step'),'300')
                         expect(page.locator('.sb-reference-day-label')).to_contain_text('30.12.2026')
                     if screenshots:
                         page.eval_on_selector('.sb-calendar-event[data-calendar-start="18:30"]',
