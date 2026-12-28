@@ -126,6 +126,27 @@ def _appointment_payload(item):
     }
 
 
+def _buffer_payload(item):
+    minutes = item.calendar_buffer_minutes
+    if not minutes:
+        return None
+    starts_at = item.calendar_treatment_end
+    ends_at = item.ends_at
+    top, height = _position(starts_at, ends_at)
+    return {
+        'id': f'buffer-{item.pk}',
+        'appointment_id': item.pk,
+        'staff_id': item.staff_id,
+        'date': clinic_localtime(starts_at).date().isoformat(),
+        'start': clinic_localtime(starts_at).strftime('%H:%M'),
+        'end': clinic_localtime(ends_at).strftime('%H:%M'),
+        'duration_minutes': minutes,
+        'top': top,
+        'height': height,
+        'label': 'Pufferzeit',
+    }
+
+
 def _block_payload(item):
     local_start = clinic_localtime(item.starts_at)
     local_end = clinic_localtime(item.ends_at)
@@ -199,6 +220,7 @@ def calendar_day(request):
         'is_today': day == clinic_localdate(),
         'appointments': [_appointment_payload(item) for item in appointments],
         'blocks': [_block_payload(item) for item in blocks],
+        'buffers': [buffer for item in appointments if (buffer := _buffer_payload(item))],
     })
 
 
