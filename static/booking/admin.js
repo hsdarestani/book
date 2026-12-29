@@ -54,7 +54,7 @@
   function loadCalendarPlus() {
     if (document.querySelector('script[data-admin-calendar-plus]')) return;
     const script = document.createElement('script');
-    script.src = '/static/booking/admin-calendar-plus.js?v=20261228-calendar-p0-buffer';
+    script.src = '/static/booking/admin-calendar-plus.js?v=20261229-treatment-only';
     script.defer = true;
     script.setAttribute('data-admin-calendar-plus', '1');
     document.head.appendChild(script);
@@ -100,6 +100,7 @@
   }
 
   function timeStep(input) {
+    if (input.name === 'appointment_time') return 1;
     return input.step === '300' ? 5 : 15;
   }
   function snapQuarterHourValue(value, step = 15) {

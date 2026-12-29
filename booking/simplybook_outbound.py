@@ -311,11 +311,13 @@ def _verify_availability(call, item, event, client, *, exclude_source_id=None, r
     return None
 
 def source_end_for_booking(call, item, event):
-    if item.calendar_buffer_minutes == 0:
+    # Preserve the remote readback contract for old linked reservations.
+    minutes = item.treatment_minutes_at_booking
+    if not minutes or item.reserved_duration <= timedelta(minutes=minutes):
         return item.ends_at
     start = item.starts_at.astimezone(CLINIC_TZ).strftime('%Y-%m-%d %H:%M:%S')
     end = _dt(call('calculateEndTime', [start, event, UNIT_ID, []]))
-    if end is None or not item.calendar_treatment_end <= end <= item.ends_at:
+    if end is None or not item.starts_at.astimezone(UTC) + timedelta(minutes=minutes) <= end <= item.ends_at:
         raise SyncConflict('source_duration_mismatch')
     return end
 

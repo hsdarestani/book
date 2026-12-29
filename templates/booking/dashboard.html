@@ -6,9 +6,9 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>Verwaltung | A+ Esthetic Buchung</title>
   <link rel="stylesheet" href="{% if doctor_mode %}/static/booking/app.css{% else %}{% static 'booking/app.css' %}{% endif %}">
-  <link rel="stylesheet" href="{% if doctor_mode %}/static/booking/admin.css{% else %}{% static 'booking/admin.css' %}{% endif %}?v=20261006-calendar-v20">
+  <link rel="stylesheet" href="{% if doctor_mode %}/static/booking/admin.css{% else %}{% static 'booking/admin.css' %}{% endif %}?v=20261229-treatment-only">
   <link rel="stylesheet" href="{% if doctor_mode %}/static/booking/patient.css{% else %}{% static 'booking/patient.css' %}{% endif %}">
-  <script defer src="/static/booking/admin.js?v=20261228-calendar-p0-buffer"></script>
+  <script defer src="/static/booking/admin.js?v=20261229-treatment-only"></script>
   <script defer src="{% if doctor_mode %}/static/booking/admin-ferrari-v17.js{% else %}{% static 'booking/admin-ferrari-v17.js' %}{% endif %}?v=20261126-calendar-acceptance1"></script>
   <link rel="stylesheet" href="{% if doctor_mode %}/static/booking/clinic-acceptance-polish.css{% else %}{% static 'booking/clinic-acceptance-polish.css' %}{% endif %}?v=20261126-combobox2">
   <script defer src="{% if doctor_mode %}/static/booking/patient-select-filter.js{% else %}{% static 'booking/patient-select-filter.js' %}{% endif %}?v=20261126-combobox2"></script>
@@ -143,7 +143,7 @@
     {% elif notice == 'customer-error' %}Bitte mindestens Vorname und gültige E-Mail-Adresse eingeben.
     {% elif notice == 'note-error' %}Bitte Datum und Zeitraum der Notiz prüfen.
     {% elif notice == 'block-error' %}Bitte Datum und Uhrzeit der Sperrzeit prüfen.
-    {% elif notice == 'service-error' %}Bitte Dauer und Puffer prüfen.
+    {% elif notice == 'service-error' %}Bitte Dauer prüfen.
     {% endif %}
   </div>
   {% endif %}
@@ -248,7 +248,7 @@
         {% csrf_token %}<input type="hidden" name="action" value="save_service"><input type="hidden" name="service_id" value="{{ service.pk }}">
         <label class="service-name">Name<input name="name" value="{{ service.name }}" maxlength="140"></label>
         <label>Dauer<input type="number" min="5" step="5" name="duration_minutes" value="{{ service.duration_minutes }}"><small>Min.</small></label>
-        <label>Puffer<input type="number" min="0" step="5" name="buffer_minutes" value="{{ service.buffer_minutes }}"><small>Min.</small></label>
+
         <label class="service-price">Preisangabe<input name="price_label" value="{{ service.price_label }}" maxlength="80"></label>
         <div class="service-checks"><label><input type="checkbox" name="active" {% if service.active %}checked{% endif %}> Aktiv</label><label><input type="checkbox" name="bookable" {% if service.bookable %}checked{% endif %}> Online buchbar</label><label><input type="checkbox" name="requires_confirmation" {% if service.requires_confirmation %}checked{% endif %}> Bestätigung nötig</label></div>
         <button type="submit" class="mini-save">Speichern</button>
@@ -274,7 +274,7 @@
       <button type="button" class="sb-form-row sb-customer-picker-trigger" data-open-customer-picker><span class="sb-row-icon">♙</span><div><small>Kunde</small><strong data-picked-customer-name>Einen Kunden auswählen</strong></div><b>⌄</b></button>
       <input type="hidden" name="customer_id" data-picked-customer-id required>
       <label class="sb-form-row"><span class="sb-row-icon">▣</span><div><small>Datum</small><input type="date" name="appointment_date" value="{{ calendar_date|date:'Y-m-d' }}" required></div></label>
-      <label class="sb-form-row"><span class="sb-row-icon">◷</span><div><small>Uhrzeit</small><input type="time" name="appointment_time" step="900" required></div></label>
+      <label class="sb-form-row"><span class="sb-row-icon">◷</span><div><small>Uhrzeit</small><input type="time" name="appointment_time" step="60" required></div></label>
       <button type="submit" class="sb-sheet-save">Speichern</button>
     </form>
   </div>

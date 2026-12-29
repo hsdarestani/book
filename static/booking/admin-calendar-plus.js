@@ -357,26 +357,13 @@
     node.dataset.fastAppointmentId = String(data.id);
     node.dataset.calendarStart = data.start;
     node.title = `${data.customer_name} – ${data.service_name}`;
-    if (Number(data.buffer_minutes) > 0) {
-      node.dataset.calendarBuffer = String(data.buffer_minutes);
-      node.style.setProperty('--sb-buffer-percent', `${Number(data.buffer_percent)}%`);
-      node.title += ` · Puffer: ${data.buffer_minutes} Min. bis ${data.end}`;
-    }
-
     const customer = document.createElement('strong');
     customer.textContent = data.customer_name;
     const service = document.createElement('span');
     service.textContent = data.service_name;
     const time = document.createElement('small');
-    time.textContent = `${data.start}–${data.treatment_end || data.end}${Number(data.buffer_minutes)>0 ? ` · +${data.buffer_minutes} Min. Puffer` : ''}`;
+    time.textContent = `${data.start}–${data.end}`;
     node.append(customer, service, time);
-    if (Number(data.buffer_percent) > 0) {
-      // Keep treatment and buffer in the same lane and open the same editor.
-      const band = document.createElement('b');
-      band.className = 'sb-calendar-buffer';
-      band.textContent = `Pufferzeit ${data.treatment_end}–${data.end} · ${data.buffer_minutes} Min.`;
-      node.appendChild(band);
-    }
     node.addEventListener('click', (event) => {
       event.preventDefault();
       openDynamicAppointment(data);

@@ -14,7 +14,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from .operating_mode import independent_mode
-from .local_calendar import block_revision, buffer_payloads, cancel_staff, create_periods, period_conflict, valid_period_time
+from .local_calendar import valid_appointment_start, block_revision, cancel_staff, create_periods, period_conflict, valid_period_time
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_localtime, parse_clinic_wall_time
 from .models import (
     Appointment,
@@ -167,7 +167,7 @@ def _service_payload(item):
         "slug": item.slug,
         "description": item.description,
         "duration_minutes": item.duration_minutes,
-        "buffer_minutes": item.buffer_minutes,
+        "buffer_minutes": 0,
         "price_label": item.price_label,
         "active": item.active,
         "bookable": item.bookable,
@@ -258,7 +258,7 @@ def calendar(request):
         "closed": bool(override.closed) if override else not bool(ranges),
         "appointments": [_appointment_payload(item) for item in appointments],
         "blocks": [_block_payload(item) for item in blocks],
-        "buffers": list(buffer_payloads(appointments)),
+        "buffers": [],
     })
 
 
@@ -393,7 +393,7 @@ def appointment_action(request, appointment_id):
     clock = data.get("time") or local_start.strftime("%H:%M")
     if (day, clock) != (local_start.date().isoformat(), local_start.strftime("%H:%M")):
         starts_at = parse_clinic_wall_time(day, clock)
-        if not _is_quarter(starts_at):
+        if not staff or not valid_appointment_start(staff, starts_at, item):
             return _private({"ok": False, "error": "invalid_appointment"}, 400)
     if not service or not staff or not customer:
         return _private({"ok": False, "error": "invalid_appointment"}, 400)
@@ -486,10 +486,10 @@ def service_action(request, service_id):
     for field in ("active", "bookable", "requires_confirmation"):
         if field in data:
             setattr(item, field, bool(data[field]))
-    for field in ("duration_minutes", "buffer_minutes", "sort_order"):
+    for field in ("duration_minutes", "sort_order"):
         if field in data:
             try:
-                setattr(item, field, max(0, int(data[field])))
+                setattr(item, field, max(1 if field == "duration_minutes" else 0, int(data[field])))
             except (TypeError, ValueError):
                 return _private({"ok": False, "error": "invalid_service_value"}, 400)
     try:

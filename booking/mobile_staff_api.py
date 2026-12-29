@@ -28,7 +28,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
 from .operating_mode import independent_mode
-from .local_calendar import block_revision, buffer_payloads, cancel_locked, period_conflict, valid_period_time
+from .local_calendar import valid_appointment_start, block_revision, cancel_locked, period_conflict, valid_period_time
 from .app_admin_api import _day_bounds, _private as _staff_private, _service_payload
 from .calendar_admin_api import _block_payload
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_localtime, clinic_wall_time, parse_clinic_wall_time, parse_appointment_start
@@ -288,7 +288,7 @@ def _appointment(item):
         and item.status == 'confirmed',
         'treatment_end_at': treatment_end.isoformat(), 'reserved_end_at': end.isoformat(),
         'buffer_minutes': item.calendar_buffer_minutes,
-        'treatment_minutes': int(item.reserved_duration.total_seconds() // 60) - item.calendar_buffer_minutes,
+        'treatment_minutes': int(item.reserved_duration.total_seconds() // 60),
         'management_system': 'SimplyBook' if source_managed and not independent_mode() else 'Book',
         'credit_pending': hasattr(item, 'mobile_cancellation') and item.mobile_cancellation.completed_at is None,
     }
@@ -379,7 +379,7 @@ def _calendar(request, providers, *, admin):
         'ok': True, 'availability': availability,
         'calendar_editability_contract': CALENDAR_EDITABILITY_CONTRACT,
         'calendar_actor_role': 'admin' if admin else 'doctor',
-        'appointments': appointment_payloads, 'buffers': list(buffer_payloads(appointments)),
+        'appointments': appointment_payloads, 'buffers': [],
         'blocks': block_payloads,
     })
 
@@ -786,7 +786,9 @@ def _save_appointment(data, actor, providers, previous_item, *, key):
         raise ValidationError('Patient, Behandlung oder Behandler ist nicht verfügbar.')
     if staff.display_name.startswith('A+ Esthetic (SimplyBook #') or service.slug.startswith('simplybook-event-'):
         raise CommandConflict('Dieser Behandler oder diese Behandlung stammt aus SimplyBook. Bitte Reservierungen dort verwalten.')
-    start = _slot(data.get('date'), data.get('start'))
+    start = parse_clinic_wall_time(_date(data.get('date')), data.get('start'))
+    if not valid_appointment_start(staff, start, item):
+        raise ValidationError('Ungültiger Terminbeginn.')
     previous = appointment_snapshot(item) if item else None
     schedule_changed = not item or item.starts_at != start or item.service_id != service.pk or item.staff_id != staff.pk
     duration = item.reservation_for(service) if item else service.reserved_duration
@@ -968,10 +970,9 @@ def _save_service(data, actor):
     for field in ('active', 'bookable', 'requires_confirmation'):
         if field in data and isinstance(data[field], bool):
             setattr(item, field, data[field])
-    for field in ('duration_minutes', 'buffer_minutes'):
-        if field in data:
-            setattr(item, field, int(data[field]))
-    if item.duration_minutes < 1 or item.duration_minutes + item.buffer_minutes > 720:
+    if 'duration_minutes' in data:
+        item.duration_minutes = int(data['duration_minutes'])
+    if not 1 <= item.duration_minutes <= 720:
         raise ValidationError('Ungültige Dauer.')
     item.full_clean()
     item.save()

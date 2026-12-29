@@ -30,7 +30,7 @@ def effective_working_ranges(staff, day):
 
 
 def available_slots(service, staff, day, *, step_minutes=15, exclude_appointment_id=None, reserved_duration=None, source_availability=None, staff_booking=False):
-    if not service.active or not service.bookable or not staff.active:
+    if service.duration_minutes < 1 or not service.active or not service.bookable or not staff.active:
         return []
     if not staff.services.filter(pk=service.pk).exists():
         return []
@@ -93,6 +93,20 @@ def available_slots(service, staff, day, *, step_minutes=15, exclude_appointment
             conflict = any(start < slot_end and end > slot for start, end in conflicts)
             if not blocked and not conflict:
                 slots.append(slot)
+    # Keep regular starts and also offer an exact end between grid ticks.
+    # An adjacency never overrides working hours, lead time or another conflict.
+    if independent_mode():
+        for _, end in conflicts:
+            local = end.astimezone(CLINIC_TZ)
+            if (local.date() != day or local.second or local.microsecond or local < now_with_lead
+                    or clinic_wall_time(local.replace(tzinfo=None)) is None or local in slots):
+                continue
+            finish = add_elapsed(local, duration)
+            if any(a <= local.time() and (limit := clinic_wall_time(datetime.combine(day, b)))
+                   and finish <= limit for a, b in ranges) and not any(
+                       a < finish and b > end for a, b in blocked_periods + conflicts):
+                slots.append(local)
+        slots.sort()
     return slots
 
 

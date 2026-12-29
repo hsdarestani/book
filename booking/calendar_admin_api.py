@@ -10,7 +10,7 @@ from django.utils.dateparse import parse_date, parse_time
 from django.views.decorators.http import require_http_methods
 
 from .operating_mode import independent_mode
-from .local_calendar import block_revision, buffer_payloads, visible_buffer_percent
+from .local_calendar import block_revision
 from .clinical_time import CLINIC_TZ, clinic_localdate, clinic_localtime
 from .models import Appointment, BlockedPeriod, DailyAvailabilityOverride, StaffMember
 from .services import effective_working_ranges
@@ -121,7 +121,7 @@ def _appointment_payload(item, window=None):
         'end': local_end.strftime('%H:%M'),
         'treatment_end': clinic_localtime(item.calendar_treatment_end).strftime('%H:%M'),
         'buffer_minutes': item.calendar_buffer_minutes,
-        'buffer_percent': visible_buffer_percent(item, *window) if window else item.calendar_buffer_percent,
+        'buffer_percent': 0,
         'status': item.status,
         'customer_name': item.customer.full_name,
         'service_name': item.service.name,
@@ -212,7 +212,7 @@ def calendar_day(request):
         **_payload(staff, day),
         'is_today': day == clinic_localdate(),
         'appointments': [_appointment_payload(item, (start, end)) for item in appointments],
-        'buffers': list(buffer_payloads(appointments)),
+        'buffers': [],
         'blocks': [_block_payload(item, (start, end)) for item in blocks],
     })
 

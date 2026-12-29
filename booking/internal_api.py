@@ -224,7 +224,7 @@ def billing_catalog(request):
                 'slug': item.slug,
                 'description': item.description,
                 'duration_minutes': item.duration_minutes,
-                'buffer_minutes': item.buffer_minutes,
+                'buffer_minutes': 0,
                 'price_label': item.price_label,
                 'active': item.active,
                 'bookable': item.bookable,

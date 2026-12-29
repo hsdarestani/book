@@ -18,7 +18,7 @@ from django.utils.http import url_has_allowed_host_and_scheme
 from django.views.decorators.http import require_http_methods
 
 from .operating_mode import independent_mode
-from .local_calendar import cancel_staff, create_periods, visible_buffer_percent
+from .local_calendar import cancel_staff, create_periods
 from .simplybook_writeback import source_managed
 from .simplybook_calendar import source_staff
 from .emails import send_customer_booking_email
@@ -484,7 +484,6 @@ def dashboard(request):
             service.price_label = (request.POST.get('price_label') or '').strip()[:80]
             try:
                 service.duration_minutes = max(5, int(request.POST.get('duration_minutes') or service.duration_minutes))
-                service.buffer_minutes = max(0, int(request.POST.get('buffer_minutes') or 0))
             except ValueError:
                 return redirect('/verwaltung/?notice=service-error#behandlungen')
             service.active = request.POST.get('active') == 'on'
@@ -609,8 +608,7 @@ def dashboard(request):
             if item.ends_at <= visible_start or item.starts_at >= visible_end:
                 continue
             top, height = _calendar_position(max(item.starts_at, visible_start), min(item.ends_at, visible_end))
-            appointments_for_day.append({'item': item, 'top': top, 'height': height,
-                                          'buffer_percent': visible_buffer_percent(item, visible_start, visible_end)})
+            appointments_for_day.append({'item': item, 'top': top, 'height': height})
 
         blocks_for_day = []
         for block in calendar_blocks:
@@ -660,8 +658,7 @@ def dashboard(request):
             for item in group_appointments:
                 if item.ends_at > visible_start and item.starts_at < visible_end:
                     top, height = _calendar_position(max(item.starts_at, visible_start), min(item.ends_at, visible_end))
-                    appointments.append({'item': item, 'top': top, 'height': height,
-                                          'buffer_percent': visible_buffer_percent(item, visible_start, visible_end)})
+                    appointments.append({'item': item, 'top': top, 'height': height})
             blocks = []
             for item in group_blocks:
                 if item.ends_at > visible_start and item.starts_at < visible_end:

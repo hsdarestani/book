@@ -3,7 +3,6 @@ import hashlib
 
 from django.db import transaction
 
-from .clinical_time import clinic_localtime
 from .operating_mode import independent_mode
 from .models import Appointment, BlockedPeriod, MobileStaffCancellation, StaffMember
 
@@ -13,44 +12,27 @@ def block_revision(item):
     return hashlib.sha256(repr(value).encode()).hexdigest()
 
 
+def valid_appointment_start(staff, value, current=None):
+    if not value or value.second or value.microsecond:
+        return False
+    if value.minute % 15 == 0:
+        return True
+    if not independent_mode():
+        return False
+    if current and current.staff_id == staff.pk and current.starts_at == value:
+        return True
+    return Appointment.objects.filter(staff=staff, status__in=('new', 'confirmed'),
+                                      ends_at=value).exclude(pk=getattr(current, 'pk', None)).exists()
+
+
 def valid_period_time(value):
     # Local administrative periods can fill a short post-treatment gap.
-    # Appointments and working hours retain their existing quarter-hour grid.
     return bool(value and not value.second and not value.microsecond
                 and value.minute % (5 if independent_mode() else 15) == 0)
 
 
-def buffer_payloads(appointments):
-    """Derived from stored reservation snapshots. No new editable block IDs."""
-    for item in appointments:
-        minutes = item.calendar_buffer_minutes
-        if not minutes or item.status == 'cancelled':
-            continue
-        start = clinic_localtime(item.calendar_treatment_end)
-        end = clinic_localtime(item.ends_at)
-        yield {
-            'id': f'buffer-{item.pk}', 'appointment_id': item.pk, 'staff_id': item.staff_id,
-            'date': start.date().isoformat(), 'start': start.strftime('%H:%M'), 'end': end.strftime('%H:%M'),
-            'start_at': start.isoformat(), 'end_at': end.isoformat(),
-            'duration_minutes': minutes, 'label': 'Pufferzeit',
-        }
-
-
-def visible_buffer_percent(item, lower, upper):
-    start, end = max(item.starts_at, lower), min(item.ends_at, upper)
-    buffer = end - max(start, item.calendar_treatment_end)
-    return round(100 * buffer / (end - start), 5) if end > start and buffer.total_seconds() > 0 else 0
-
-
 def period_conflict(staff_ids, start, end):
-    item = Appointment.objects.filter(staff_id__in=staff_ids, status__in=('new','confirmed'),
-                                      starts_at__lt=end, ends_at__gt=start).select_related('service').first()
-    if not item:
-        return ''
-    if item.calendar_buffer_minutes and start >= item.calendar_treatment_end:
-        until = clinic_localtime(item.ends_at).strftime('%H:%M')
-        return f'Die Pufferzeit des vorherigen Termins dauert bis {until} Uhr. Bitte wählen Sie eine spätere Startzeit.'
-    return 'In diesem Zeitraum gibt es bereits einen Termin.'
+    return 'In diesem Zeitraum gibt es bereits einen Termin.' if occupied(staff_ids, start, end) else ''
 
 
 def occupied(staff_ids, start, end):

@@ -7,16 +7,9 @@
 .sb-calendar-panel .sb-calendar-doctor-hint strong{color:#3a3024!important;font-weight:740}
 .sb-calendar-panel .sb-calendar-overlap-warning{display:flex!important;flex-direction:column!important;gap:5px!important;margin:11px 2px!important;padding:12px 14px!important;border-radius:12px!important;background:#fff5e8!important;border:1px solid #e5bf8f!important;color:#72512d!important;font:500 12px/1.6 system-ui,sans-serif!important}
 .sb-calendar-panel .sb-calendar-overlap-warning strong{font:750 13px/1.3 system-ui,sans-serif!important;color:#805123!important}
-/* Preserve the full reserved slot; hatch only its confirmed preparation buffer. */
 #kalender .sb-day-track :is(.sb-calendar-event,.sb-calendar-block){
   min-height:0!important;box-sizing:border-box!important;overflow:hidden!important;
   border-top:0!important;border-bottom:0!important;padding-block:0!important
-}
-#kalender .sb-day-track .sb-calendar-event .sb-calendar-buffer{
-  display:block!important;position:absolute;inset:auto 0 0;height:var(--sb-buffer-percent);z-index:2;
-  background:repeating-linear-gradient(135deg,#ff9e48 0 5px,#ffb66f 5px 9px)!important;
-  color:#40260c!important;font:700 10px/1.2 system-ui,sans-serif!important;overflow:hidden;
-  white-space:nowrap;pointer-events:none;text-align:center
 }
 #kalender .sb-calendar-block.is-note{background:#fff4ac!important;color:#443813!important}
 </style>
@@ -73,11 +66,10 @@
             {% endfor %}
 
             {% for event in day.appointments %}
-            <a class="sb-calendar-event" href="#termine" data-calendar-start="{{ event.item.starts_at|date:'H:i' }}" style="top:{{ event.top }}%;height:{{ event.height }}%;{% if event.item.calendar_buffer_minutes %}--sb-buffer-percent:{{ event.buffer_percent|unlocalize }}%;{% endif %}"{% if event.item.calendar_buffer_minutes %} data-calendar-buffer="{{ event.item.calendar_buffer_minutes }}"{% endif %} title="{{ event.item.customer.full_name }} – {{ event.item.service.name }}{% if event.item.calendar_buffer_minutes %} · Puffer: {{ event.item.calendar_buffer_minutes }} Min. bis {{ event.item.ends_at|date:'H:i' }}{% endif %}">
+            <a class="sb-calendar-event" href="#termine" data-calendar-start="{{ event.item.starts_at|date:'H:i' }}" style="top:{{ event.top }}%;height:{{ event.height }}%;" title="{{ event.item.customer.full_name }} – {{ event.item.service.name }}">
               <strong>{{ event.item.customer.full_name }}</strong>
               <span>{{ event.item.service.name }}</span>
-              <small>{{ event.item.starts_at|date:"H:i" }}–{{ event.item.calendar_treatment_end|date:"H:i" }}{% if event.item.calendar_buffer_minutes %} · +{{ event.item.calendar_buffer_minutes }} Min. Puffer{% endif %}</small>
-              {% if event.buffer_percent %}<b class="sb-calendar-buffer">Pufferzeit {{ event.item.calendar_treatment_end|date:"H:i" }}–{{ event.item.ends_at|date:"H:i" }} · {{ event.item.calendar_buffer_minutes }} Min.</b>{% endif %}
+              <small>{{ event.item.starts_at|date:"H:i" }}–{{ event.item.calendar_treatment_end|date:"H:i" }}</small>
             </a>
             {% endfor %}
 

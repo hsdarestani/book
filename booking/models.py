@@ -6,7 +6,6 @@ from django.db import models
 from django.db.models import Q
 from django.utils import timezone
 
-from .clinical_time import add_elapsed
 
 
 class Service(models.Model):
@@ -26,9 +25,14 @@ class Service(models.Model):
         verbose_name = 'Behandlung'
         verbose_name_plural = 'Behandlungen'
 
+    def save(self, *args, **kwargs):
+        # The legacy column stays for database and client compatibility only.
+        self.buffer_minutes = 0
+        super().save(*args, **kwargs)
+
     @property
     def reserved_duration(self):
-        return timedelta(minutes=self.duration_minutes + self.buffer_minutes)
+        return timedelta(minutes=self.duration_minutes)
 
     def __str__(self): return self.name
 
@@ -272,25 +276,16 @@ class Appointment(models.Model):
 
     @property
     def calendar_buffer_minutes(self):
-        if self.treatment_minutes_at_booking is not None:
-            buffer = self.reserved_duration - timedelta(minutes=self.treatment_minutes_at_booking)
-            return max(0, int(buffer.total_seconds() // 60))
-        # Keep the existing display for legacy local records where the stored
-        # reservation agrees with the catalog. Imported spans remain opaque.
-        if (self.idempotency_key or '').startswith('simplybook-') or not self.service_id:
-            return 0
-        if self.service.duration_minutes and self.reserved_duration == self.service.reserved_duration:
-            return self.service.buffer_minutes
         return 0
 
     @property
     def calendar_treatment_end(self):
-        return add_elapsed(self.ends_at, -timedelta(minutes=self.calendar_buffer_minutes))
+        # Unverified historic reservations retain their entire stored interval.
+        return self.ends_at
 
     @property
     def calendar_buffer_percent(self):
-        total = self.reserved_duration.total_seconds() / 60
-        return round(100 * self.calendar_buffer_minutes / total) if total > 0 else 0
+        return 0
 
     def clean(self):
         if self.ends_at <= self.starts_at: raise ValidationError('Das Ende muss nach dem Beginn liegen.')

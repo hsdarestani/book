@@ -18,6 +18,7 @@ class WorkingHourInline(admin.TabularInline):
 
 @admin.register(Service)
 class ServiceAdmin(admin.ModelAdmin):
+    exclude = ("buffer_minutes",)
     list_display = ('name', 'duration_minutes', 'price_label', 'active', 'bookable', 'requires_confirmation')
     list_filter = ('active', 'bookable', 'requires_confirmation')
     search_fields = ('name', 'description')

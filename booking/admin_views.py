@@ -12,7 +12,7 @@ from django.utils.dateparse import parse_date
 from django.utils.html import escape
 from django.views.decorators.http import require_http_methods
 
-from .local_calendar import block_revision, cancel_staff, create_periods, occupied, valid_period_time
+from .local_calendar import valid_appointment_start, block_revision, cancel_staff, create_periods, occupied, valid_period_time
 from .clinical_time import CLINIC_TZ, add_elapsed, clinic_localdate, clinic_localtime, parse_clinic_wall_time
 from .models import Appointment, BlockedPeriod, Customer, Service, StaffMember
 from .notifications import appointment_snapshot, notify_admin_changed, notify_admin_deleted, notify_admin_source_changed
@@ -24,10 +24,6 @@ from . import views
 
 
 PREV_LOGO_URL = 'https://a-esthetic.de/wp-content/uploads/prev.png'
-
-
-def _is_quarter(value):
-    return bool(value) and value.minute % 15 == 0
 
 
 def _scope_prefix(scope, service_id=None):
@@ -169,8 +165,8 @@ def _block_payload(item):
 def _replace_notice(html, notice):
     messages = {
         'block-stale': 'Der Kalendereintrag wurde inzwischen geändert. Bitte prüfen Sie den aktuellen Stand.',
-        'block-error': 'Bitte prüfen Sie die Uhrzeiten. Die Sperrzeit darf keinen Termin und keine Pufferzeit überschneiden.',
-        'note-error': 'Bitte prüfen Sie Zeitraum und Text. Eine Sperrzeit darf keinen Termin und keine Pufferzeit überschneiden.',
+        'block-error': 'Bitte prüfen Sie die Uhrzeiten. Die Sperrzeit darf keinen Termin überschneiden.',
+        'note-error': 'Bitte prüfen Sie Zeitraum und Text. Eine Sperrzeit darf keinen Termin überschneiden.',
         'block-updated': 'Sperrzeit / Notiz wurde aktualisiert.',
         'appointment-updated': 'Termin wurde aktualisiert.',
         'appointment-deleted': 'Termin wurde gelöscht.',
@@ -784,7 +780,7 @@ def dashboard_proxy(request):
                 view=request.POST.get('return_view') or 'day', staff_id=old_staff_id,
                 notice=notice, focus_appointment=appointment.pk))
         if (
-            not service or not staff or not customer or not starts_at or not _is_quarter(starts_at)
+            not service or not staff or not customer or not valid_appointment_start(staff, starts_at, appointment)
             or status not in allowed_statuses or not staff.services.filter(pk=service.pk).exists()
         ):
             return redirect(_calendar_url(day=old_day, view=request.POST.get('return_view') or 'day', staff_id=old_staff_id, notice='appointment-edit-error', focus_appointment=appointment.pk))

@@ -120,7 +120,7 @@ def _change_appointment(staff, post):
         if appointment.status == 'cancelled':
             raise ValidationError('Abgesagte Termine können nicht verschoben werden.')
         new_day = parse_date(str(post.get('new_date') or ''))
-        new_time = _time(post.get('new_time'))
+        new_time = parse_time(str(post.get('new_time') or ''))
         if not new_day or not new_time:
             raise ValidationError('Ungültige Uhrzeit oder Datum.')
         starts = timezone.make_aware(datetime.combine(new_day, new_time), timezone.get_current_timezone())
@@ -245,7 +245,7 @@ def _edit_own_appointment(staff, post):
     service = Service.objects.filter(
         pk=post.get('service_id'), staff_members=staff, active=True).first()
     day = parse_date(str(post.get('appointment_date') or ''))
-    time_value = _time(post.get('appointment_time'))
+    time_value = parse_time(str(post.get('appointment_time') or ''))
     new_status = str(post.get('status') or '')
     if not service or not day or not time_value or new_status not in {k for k, _ in Appointment.STATUS}:
         raise ValidationError('Ungültiger Termin.')
@@ -298,7 +298,7 @@ def _create_own_appointment(staff, post):
     patient = Customer.objects.filter(
         pk=int(patient_id), pk__in=_own_customer_ids(staff)).first() if patient_id.isdigit() else None
     day = parse_date(str(post.get('appointment_date') or ''))
-    time_value = _time(post.get('appointment_time'))
+    time_value = parse_time(str(post.get('appointment_time') or ''))
     if not service or not patient or not day or not time_value:
         raise ValidationError('Ungültige Buchung.')
     starts = timezone.make_aware(datetime.combine(day, time_value), timezone.get_current_timezone())
