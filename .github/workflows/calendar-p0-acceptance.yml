@@ -1,7 +1,7 @@
-name: Authenticated synthetic standalone calendar acceptance
+name: Read-only Book duration preflight
 on:
   push:
-    branches: [ops/calendar-p0-live-acceptance]
+    branches: [ops/verify-book-duration-20261229]
 permissions:
   contents: read
 concurrency:
@@ -20,155 +20,11 @@ jobs:
           key: ${{ secrets.SERVER_SSH_KEY }}
           script: |
             set -euo pipefail
-            test "$(git -C /opt/aesthetic-book/app rev-parse HEAD)" = c6dfa53089d9750bb701e344b49c00f00e40aa71
-            cd /opt/a-esthetic-mobile
-            systemctl is-active --quiet aesthetic-book a-esthetic-mobile
-            test "$(sha256sum p0_app/mobile_staff_views.py | cut -d' ' -f1)" = 9204476cb9a9c63130dc8b3e80041e40832bf137471948984026e3fb896dfe99
-            set -a
-            source mobile.env
-            set +a
-            export FIXTURE=calendar-p0-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
-            work=$(mktemp -d)
-            trap 'rm -f -- "$work/accept.py"; rmdir "$work"' EXIT
-            export CHECK_SCRIPT="$work/accept.py"
-            cat > "$CHECK_SCRIPT" <<'BOOK'
-            import os,json,time
-            from uuid import uuid4
-            from datetime import timedelta
-            from django.utils import timezone
-            from django.db import transaction, connection
-            from django.contrib.auth import get_user_model
-            from django.test import RequestFactory
-            from urllib.request import build_opener,Request,HTTPRedirectHandler
-            from urllib.error import HTTPError
-            from booking.clinical_time import parse_clinic_wall_time
-            from booking.models import Appointment,BlockedPeriod,StaffMember,Customer,Service,MobileStaffCommand,MobileStaffCancellation
-            from booking.calendar_admin_api import calendar_day
-            from booking.simplybook_outbound import ARIANE
-            from booking.operating_mode import independent_mode
-            assert independent_mode()
-            class NoRedirect(HTTPRedirectHandler):
-                def redirect_request(self,*args): return None
-            token=input().strip()
-            assert token
-            nonce=os.environ['FIXTURE']
-            day='2026-12-30'
-            keys=[]
-            def call(path,data=None,status=200,direct=False):
-                base='https://book.a-esthetic.de/api/mobile/staff/' if direct else 'https://app.a-esthetic.de/api/mobile/staff/book/'
-                req=Request(base+path,data=json.dumps(data).encode() if data else None,headers={
-                    'Content-Type':'application/json','Authorization':'Bearer '+token,'Accept':'application/json','Cache-Control':'no-store'})
-                start=time.monotonic()
-                try:
-                    resp=build_opener(NoRedirect).open(req,timeout=18)
-                except HTTPError as exc:
-                    resp=exc
-                with resp:
-                    print('HTTP', 'Book' if direct else 'app',path.split('?')[0],data and data.get('operation') or 'get',resp.code,round((time.monotonic()-start)*1000),'ms',flush=True)
-                    assert resp.code==status
-                    content=json.load(resp)
-                    assert content.get('ok') or status==409
-                    return content
-
-            def key():
-                keys.append(str(uuid4()))
-                return keys[-1]
-
-            def day_data(direct=False):
-                return call('calendar/?start='+day+'&days=1',direct=direct)
-
-            def web(staff):
-                req=RequestFactory().get('/',{'staff':staff.pk,'date':day})
-                req.user=get_user_model()(is_active=True,is_staff=True)
-                return json.loads(calendar_day(req).content)
-
-            assert not BlockedPeriod.objects.filter(reason__contains=nonce).exists()
-            # Isolated fixture only: no real staff schedules or patient records are touched.
-            staff=svc=person=appt=None
-            try:
-                with transaction.atomic():
-                    staff=StaffMember.objects.create(display_name=nonce,active=True)
-                    svc=Service.objects.create(name=nonce,slug=nonce,duration_minutes=30,buffer_minutes=10,bookable=False,active=False)
-                    staff.services.add(svc)
-                    person=Customer.objects.create(first_name='Synthetic',last_name='Test',email=nonce+'@example.invalid')
-                    appt=Appointment.objects.create(customer=person,service=svc,staff=staff,starts_at=parse_clinic_wall_time(day,'14:30'),
-                        ends_at=parse_clinic_wall_time(day,'15:10'),status='confirmed',source='admin',marketing_opt_in=False,idempotency_key=nonce)
-                def filtered(data,name):
-                    return [x for x in data[name] if x['staff_id']==staff.pk]
-                def surfaces():
-                    connection.close()
-                    return (day_data(),day_data(True),web(staff))
-                for data in surfaces():
-                    row=next(x for x in filtered(data,'appointments') if x['id']==appt.pk)
-                    buf=next(x for x in filtered(data,'buffers') if x['appointment_id']==appt.pk)
-                    assert (row['start'],row['end'],buf['start'],buf['end'])==('14:30','15:10','15:00','15:10')
-                pause=dict(operation='create',key=key(),staff_id=staff.pk,date=day,start='15:15',end='15:45',kind='block',text=nonce)
-                outer=call('block/',pause)['id']
-                for data in surfaces():
-                    blocks=filtered(data,'blocks')
-                    assert len(blocks)==1 and blocks[0]['start']=='15:15'
-                denied=call('block/',dict(pause,key=key(),start='15:05',end='15:15'),409)
-                assert 'Pufferzeit' in denied['message'] and '15:10' in denied['message']
-                gap=call('block/',dict(pause,key=key(),start='15:10',end='15:15'))['id']
-                nested=call('block/',dict(pause,key=key(),start='15:20',end='15:30',text='Nested-'+nonce))['id']
-                note=call('block/',dict(pause,key=key(),start='15:25',end='15:35',kind='note',text='Note-'+nonce))['id']
-                def row(pk):
-                    return next(x for x in filtered(day_data(),'blocks') if x['id']==pk)
-                assert len({outer,gap,nested,note})==4
-                edit=dict(pause,key=key(),id=nested,operation='update',start='15:20',end='15:35',text='Edited-'+nonce,revision=row(nested)['revision'])
-                call('block/',edit)
-                assert row(nested)['end']=='15:35' and row(outer)['end']=='15:45'
-                delete=dict(operation='delete',key=key(),id=nested,staff_id=staff.pk,revision=row(nested)['revision'])
-                call('block/',delete)
-                assert call('block/',delete)['replayed']
-                for data in surfaces():
-                    assert {x['id'] for x in filtered(data,'blocks')}=={outer,gap,note}
-                # Remove the temporary note, gap and parent independently.
-                for ident in (note,gap,outer):
-                    call('block/',dict(operation='delete',key=key(),id=ident,staff_id=staff.pk,revision=row(ident)['revision']))
-                for data in surfaces():
-                    assert not filtered(data,'blocks')
-                    assert len(filtered(data,'buffers'))==1
-                print('AUTHENTICATED_LIVE_RELAY_BOOK_WEB_BUFFER_GAP_NESTED_NOTE_CONFLICT_OK')
-            finally:
-                with transaction.atomic():
-                    MobileStaffCommand.objects.filter(key__in=keys).delete()
-                    if staff is not None and staff.pk:
-                        BlockedPeriod.objects.filter(staff=staff,reason__endswith=nonce).delete()
-                    if appt is not None and appt.pk:
-                        Appointment.objects.filter(pk=appt.pk,idempotency_key=nonce,customer=person,staff=staff).delete()
-                    if person is not None and person.pk:
-                        Customer.objects.filter(pk=person.pk,email=nonce+'@example.invalid').delete()
-                    if svc is not None and svc.pk:
-                        Service.objects.filter(pk=svc.pk,slug=nonce).delete()
-                    if staff is not None and staff.pk:
-                        StaffMember.objects.filter(pk=staff.pk,display_name=nonce).delete()
-                assert not BlockedPeriod.objects.filter(reason__contains=nonce).exists()
-                assert not Appointment.objects.filter(idempotency_key=nonce).exists()
-                assert not StaffMember.objects.filter(display_name=nonce).exists()
-                print('SYNTHETIC_BOOK_CLEANUP_OK')
-            BOOK
-            chgrp "$(id -gn aestheticbook)" "$work" "$CHECK_SCRIPT"
-            chmod 0750 "$work"
-            chmod 0640 "$CHECK_SCRIPT"
-            venv/bin/python manage.py shell <<'APP'
-            import os,subprocess
-            from django.contrib.auth import get_user_model
-            from django.db import transaction
-            from platform_app.mobile_api import _token_for
-            from platform_app.models import UserProfile
-            name=os.environ['FIXTURE']
-            User=get_user_model()
-            with transaction.atomic():
-                actor=User.objects.create_user(username=name,email=name+'@example.invalid',password=None,is_staff=True)
-                assert not actor.has_usable_password()
-                UserProfile.objects.update_or_create(user=actor,defaults={'role':'admin'})
-            try:
-                subprocess.run(['bash','-ec','cd /opt/aesthetic-book/app; set -a; source /etc/aesthetic-book.env; set +a; exec runuser -u aestheticbook --preserve-environment -- /opt/aesthetic-book/venv/bin/python manage.py shell -c "import os;exec(open(os.environ[\'CHECK_SCRIPT\']).read())"'],
-                    env={'PATH':os.environ['PATH'],'FIXTURE':name,'CHECK_SCRIPT':os.environ['CHECK_SCRIPT']},
-                    input=(_token_for(actor)+'\n').encode(),check=True)
-            finally:
-                User.objects.filter(pk=actor.pk,username=name,email=name+'@example.invalid').delete()
-                assert not User.objects.filter(username=name).exists()
-                print('SYNTHETIC_MOBILE_CLEANUP_OK')
-            APP
+            cd /opt/aesthetic-book/app
+            export GIT_OPTIONAL_LOCKS=0
+            echo "LIVE_HEAD=$(git rev-parse HEAD)"
+            systemctl is-active aesthetic-book
+            git status --porcelain --untracked-files=no
+            grep -q '^BOOKING_OPERATING_MODE=standalone$' /etc/aesthetic-book.env
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+            echo BOOK_STANDALONE_HEALTHY
