@@ -41,6 +41,10 @@ class AppAdminApiTests(TestCase):
         self.assertEqual(payload['stats']['customers'], 1)
         self.assertGreaterEqual(payload['stats']['active_services'], 1)
 
+    def test_empty_provider_calendar_keeps_buffer_array(self):
+        response = self.client.get('/api/mobile/app-admin/calendar/?staff=99999999', **self.headers)
+        self.assertEqual(response.json()['buffers'], [])
+
     def test_calendar_returns_book_data(self):
         day = timezone.localtime(self.appointment.starts_at).date().isoformat()
         response = self.client.get(

@@ -237,7 +237,7 @@ def calendar(request):
     staff_qs = StaffMember.clinical_choices().filter(active=True).order_by("sort_order", "display_name")
     staff = staff_qs.filter(pk=request.GET.get("staff")).first() if request.GET.get("staff") else staff_qs.first()
     if not staff:
-        return _private({"ok": True, "date": day.isoformat(), "staff": [], "appointments": [], "blocks": [], "ranges": []})
+        return _private({"ok": True, "date": day.isoformat(), "staff": [], "appointments": [], "blocks": [], "buffers": [], "ranges": []})
     start, end = _day_bounds(day)
     appointments = (
         Appointment.objects.filter(staff=staff, starts_at__lt=end, ends_at__gt=start)
@@ -489,7 +489,10 @@ def service_action(request, service_id):
     for field in ("duration_minutes", "sort_order"):
         if field in data:
             try:
-                setattr(item, field, max(1 if field == "duration_minutes" else 0, int(data[field])))
+                value = int(data[field])
+                if field == "duration_minutes" and value < 1:
+                    raise ValueError
+                setattr(item, field, max(0, value))
             except (TypeError, ValueError):
                 return _private({"ok": False, "error": "invalid_service_value"}, 400)
     try:

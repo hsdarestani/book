@@ -214,6 +214,9 @@ def billing_catalog(request):
     if not _authorized(request):
         return _error('unauthorized', 'Nicht autorisiert.', 401)
 
+    # Office Sync 1.0 uses int(value or 10). Only its private catalog
+    # needs a string zero. All other clients keep numeric zero.
+    zero = '0' if request.headers.get('User-Agent') == 'A+Esthetic-Office-Sync/1.0' else 0
     services = Service.objects.order_by('name')
     return JsonResponse({
         'ok': True,
@@ -224,7 +227,7 @@ def billing_catalog(request):
                 'slug': item.slug,
                 'description': item.description,
                 'duration_minutes': item.duration_minutes,
-                'buffer_minutes': 0,
+                'buffer_minutes': zero,
                 'price_label': item.price_label,
                 'active': item.active,
                 'bookable': item.bookable,

@@ -59,4 +59,9 @@ class OfficeSyncTests(TestCase):
         self.assertTrue(data["ok"])
         service = next(item for item in data["services"] if item["slug"] == "hydra-facial")
         self.assertEqual(service["slug"], "hydra-facial")
+        self.assertEqual(service["buffer_minutes"], 0)
+        mirror = self.client.get("/api/internal/billing-catalog/",
+                                 HTTP_USER_AGENT="A+Esthetic-Office-Sync/1.0", **self.headers())
+        for item in mirror.json()["services"]:
+            self.assertEqual(int(item["buffer_minutes"] or 10), 0)
         self.assertTrue(service["bookable"])
