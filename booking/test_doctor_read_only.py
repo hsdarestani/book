@@ -72,7 +72,7 @@ class DoctorPrivateCalendarTests(TestCase):
                     'data-fab-actions',
                     'data-open-note',
                     'data-open-block',
-                    'admin.js?v=20261228-calendar-p0',
+                    'admin.js?v=20261229-treatment-only',
                 ):
                     self.assertContains(response, marker)
                 self.assertContains(response, 'Meine Patientin')

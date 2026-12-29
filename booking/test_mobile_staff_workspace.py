@@ -584,6 +584,12 @@ class WorkspaceTests(TestCase):
         self.assertEqual(response.status_code,409)
         self.assertEqual(Service.objects.get(pk=source_service.pk).name,'External treatment')
 
+    def test_staff_service_ignores_legacy_buffer(self):
+        response = self.post("service", id=self.service.pk, buffer_minutes=999, duration_minutes=25)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.service.refresh_from_db()
+        self.assertEqual((self.service.duration_minutes, self.service.buffer_minutes), (25, 0))
+
     def test_calendar_preserves_berlin_time_and_booking_duration_after_catalog_edit(self):
         self.service.duration_minutes = 45
         self.service.buffer_minutes = 10
@@ -602,14 +608,14 @@ class WorkspaceTests(TestCase):
             result = self.client.get(f'/api/mobile/staff/calendar/?start={self.day}&days=1')
         entry = next(row for row in result.json()['appointments'] if row['id'] == item.pk)
         self.assertEqual(entry['start'], '18:30')
-        self.assertEqual(entry['end'], '19:25')
+        self.assertEqual(entry['end'], '19:15')
         self.assertEqual(datetime.fromisoformat(entry['treatment_end_at']).astimezone(CLINIC_TZ).time(), time(19, 15))
         update = dict(payload, operation='update', id=item.pk, revision=item.updated_at.isoformat(),
                       start='18:45', status='confirmed')
         self.assertEqual(self.post('appointment', **update).status_code, 200)
         item.refresh_from_db()
         self.assertEqual(item.calendar_treatment_end.astimezone(CLINIC_TZ).time(), time(19, 30))
-        self.assertEqual(item.ends_at.astimezone(CLINIC_TZ).time(), time(19, 40))
+        self.assertEqual(item.ends_at.astimezone(CLINIC_TZ).time(), time(19, 30))
 
     def test_availability_and_notes_respect_existing_bookings(self):
         values = dict(operation='create',staff_id=self.doctor.pk,date=self.day.isoformat(),start='10:00',end='10:30',text='Internal')

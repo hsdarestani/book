@@ -46,6 +46,10 @@ class PopulatedCalendarBrowserTests(StaticLiveServerTestCase):
                                      reason='[BLOCKNOTE][STAFF] Synthetic Block')
         BlockedPeriod.objects.create(staff=staff, starts_at=first_at(15, 15), ends_at=first_at(15, 30),
                                      reason='[BLOCKNOTE][STAFF] Pause')
+        from .treatment_audit import audit, apply_reviewed
+        apply_reviewed(audit()['summary']['digest'])
+        BlockedPeriod.objects.create(staff=staff, starts_at=first_at(16, 0), ends_at=first_at(16, 30),
+                                     reason='[NOTE][STAFF] Reminder')
         base = self.live_server_url
         route = base + f'/verwaltung/kalender/?date={day}&staff={staff.pk}'
         screenshots = environ.get('BOOK_QA_SCREENSHOTS')
@@ -105,13 +109,13 @@ class PopulatedCalendarBrowserTests(StaticLiveServerTestCase):
                     overlap = page.locator('.sb-calendar-event[data-calendar-start="18:45"]')
                     short = page.locator('.sb-calendar-event[data-calendar-start="17:00"]')
                     block = page.locator('.sb-calendar-block:not(.is-note)').first
-                    expect(long_).to_contain_text('18:30–19:15 · +10 Min. Puffer')
+                    expect(long_).to_contain_text('18:30–19:15')
                     expect(short).to_have_class('sb-calendar-event is-compact')
                     expect(long_).to_have_css('background-color', 'rgb(33, 91, 159)')
                     expect(block).to_have_css('background-color', 'rgb(255, 227, 173)')
                     self.assertGreater(overlap.bounding_box()['x'], long_.bounding_box()['x'] + 15)
                     self.assertAlmostEqual(long_.evaluate('e => parseFloat(e.style.height)') /
-                                           overlap.evaluate('e => parseFloat(e.style.height)'), 55/15, delta=.02)
+                                           overlap.evaluate('e => parseFloat(e.style.height)'), 45/15, delta=.02)
                     long_.scroll_into_view_if_needed()
                     if screenshots:
                         page.screenshot(path=Path(screenshots) / f'populated-week-{width}.png')
@@ -128,8 +132,10 @@ class PopulatedCalendarBrowserTests(StaticLiveServerTestCase):
                     # Wait for the initial HTML to be replaced by the fast day API.
                     # A bounding box can become detached midway through that replacement.
                     expect(page.locator('.sb-calendar-event[data-fast-appointment-id]')).to_have_count(4)
-                    band = page.locator('.sb-calendar-event[data-calendar-start="14:30"] .sb-calendar-buffer')
-                    expect(band).to_contain_text('Pufferzeit 15:00–15:10')
+                    band = page.locator('.sb-calendar-event[data-calendar-start="14:30"]')
+                    expect(band).to_contain_text('14:30–15:00')
+                    expect(page.locator('.sb-calendar-buffer,[name="buffer_minutes"]')).to_have_count(0)
+                    expect(page.locator('.sb-calendar-block.is-note').first).to_have_css('background-color', 'rgb(255, 244, 172)')
                     # A background calendar refresh can replace all cards between reads.
                     geometry = band.evaluate("""el => {
                         const track = el.closest('.sb-day-track')
@@ -141,12 +147,12 @@ class PopulatedCalendarBrowserTests(StaticLiveServerTestCase):
                                 block.getBoundingClientRect().top-box.bottom]
                     }""")
                     slot, height, start, gap = geometry
-                    self.assertAlmostEqual(height, 10 * slot, delta=1)
-                    self.assertAlmostEqual(start, 300 * slot, delta=1.5)
-                    self.assertAlmostEqual(gap, 5 * slot, delta=1.5)
+                    self.assertAlmostEqual(height, 30 * slot, delta=1)
+                    self.assertAlmostEqual(start, 270 * slot, delta=1.5)
+                    self.assertAlmostEqual(gap, 15 * slot, delta=1.5)
                     if screenshots:
                         band.evaluate('e => e.scrollIntoView({block:"center"})')
-                        page.screenshot(path=Path(screenshots) / f'buffer-{width}.png')
+                        page.screenshot(path=Path(screenshots) / f'treatment-{width}.png')
                     if width == 390:
                         # Verify the rendered form can submit a five-minute period.
                         self.assertEqual(page.locator('[name="item_start"]').first.get_attribute('step'),'300')

@@ -46,7 +46,7 @@ class LocalCalendarTests(TestCase):
         return Appointment.objects.create(staff=self.member, service=service, customer=customer, source='admin',
             status='new', starts_at=start, ends_at=start+timedelta(minutes=30), **kw)
 
-    def test_december_buffer_appointment_and_period_lifecycle(self):
+    def test_december_adjacent_appointment_and_period_lifecycle(self):
         from datetime import date, time
         from .models import WorkingHour
         day = '2026-12-30'
@@ -70,23 +70,21 @@ class LocalCalendarTests(TestCase):
             self.assertTrue(self.send('appointment', booking)['replayed'])
         email.assert_called_once()
         admin.assert_called_once()
-        self.send('appointment', dict(booking, key=str(uuid4()), start='15:00'), 409)
+        self.send('appointment', dict(booking, key=str(uuid4()), start='14:45'), 409)
         pause = dict(self.block, date=day, start='15:15', end='15:30')
         self.send('block', pause)
         data = read()
         self.assertEqual(len(data['appointments']), 1)
         self.assertEqual(len(data['blocks']), 1)
-        self.assertEqual(len(data['buffers']), 1)
-        appt, buffer = data['appointments'][0], data['buffers'][0]
-        self.assertEqual((appt['treatment_minutes'], appt['buffer_minutes'], appt['end']), (30,10,'15:10'))
-        self.assertEqual((buffer['appointment_id'],buffer['start'],buffer['end']), (ident,'15:00','15:10'))
-        denied = self.send('block', dict(pause, key=str(uuid4()),start='15:00',end='15:15'),409)
-        self.assertIn('Pufferzeit',denied['message'])
-        self.assertIn('15:10',denied['message'])
-        self.send('block', dict(pause, key=str(uuid4()),start='15:05',end='15:15'),409)
+        self.assertEqual(data['buffers'], [])
+        appt = data['appointments'][0]
+        self.assertEqual((appt['treatment_minutes'], appt['buffer_minutes'], appt['end']), (30,0,'15:00'))
+        denied = self.send('block', dict(pause, key=str(uuid4()),start='14:55',end='15:15'),409)
+        self.assertIn('Termin',denied['message'])
+        self.send('appointment', dict(booking, key=str(uuid4()), start='15:00'), 409)  # manual pause
         self.send('block', dict(pause, key=str(uuid4()),start='15:11',end='15:15'),400)
 
-        gap = dict(pause, key=str(uuid4()), start='15:10', end='15:15')
+        gap = dict(pause, key=str(uuid4()), start='15:00', end='15:15')
         block_id = self.send('block', gap)['id']
         self.assertTrue(self.send('block', gap)['replayed'])
         def period(pk):
@@ -108,7 +106,7 @@ class LocalCalendarTests(TestCase):
         self.send('appointment',move)
         self.send('appointment',dict(move,key=str(uuid4()),start='16:00'),409)
         moved = read()['appointments'][0]
-        self.assertEqual((moved['start'],moved['end']), ('15:30','16:10'))
+        self.assertEqual((moved['start'],moved['end']), ('15:30','16:00'))
         cancel = dict(operation='cancel',key=str(uuid4()),id=ident,revision=moved['revision'])
         self.send('appointment',cancel)
         self.assertTrue(self.send('appointment',cancel)['replayed'])

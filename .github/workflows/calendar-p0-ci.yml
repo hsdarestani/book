@@ -1,7 +1,7 @@
 name: Standalone calendar regression
 on:
   push:
-    branches: [fix/calendar-standalone-p0, fix/standalone-calendar-buffer-20261228]
+    branches: [fix/book-treatment-only-20261229, fix/calendar-standalone-p0, fix/standalone-calendar-buffer-20261228]
 permissions:
   contents: read
 jobs:
@@ -37,21 +37,9 @@ jobs:
           python manage.py makemigrations --check --dry-run
           python manage.py collectstatic --noinput -v 0
           python manage.py migrate --noinput -v 0
-          python - <<'PY'
-          import sys,runpy
-          def offline(event,args):
-              if event in ('socket.connect','socket.getaddrinfo') and (args[1][0] if event=='socket.connect' else args[0]) not in ('127.0.0.1','localhost','::1'):
-                  raise OSError('External networking disabled in test suite')
-          sys.addaudithook(offline)
-          sys.argv = ['manage.py','test','--noinput'] + ['booking.test_'+name for name in (
-              'standalone_mode','booking_reservation_duration','admin_mobile_flow','calendar_reliability','calendar_four_views','calendar_sheet_correctness',
-              'fast_calendar_and_login','mobile_staff_workspace','admin_notification_routing',
-              'simplybook_calendar_writeback','email_cancellation','doctor_read_only','iphone_calendar',
-              'mobile_booking_recovery','simplybook_sync_integrity')]
-          runpy.run_path('manage.py',run_name='__main__')
-          PY
-      - name: Verify the buffer and free gap in Chromium with synthetic records
+          python -m scripts.test_offline booking.test_standalone_mode booking.test_booking_reservation_duration booking.test_admin_mobile_flow booking.test_calendar_reliability booking.test_calendar_four_views booking.test_calendar_sheet_correctness booking.test_fast_calendar_and_login booking.test_mobile_staff_workspace booking.test_admin_notification_routing booking.test_simplybook_calendar_writeback booking.test_email_cancellation booking.test_doctor_read_only booking.test_iphone_calendar booking.test_mobile_booking_recovery booking.test_simplybook_sync_integrity booking.test_clinical_time booking.test_app_admin_api
+      - name: Verify treatment geometry, free gap and yellow notes on three Chromium viewports
         run: |
           pip install playwright
           python -m playwright install --with-deps chromium
-          python manage.py test booking.test_populated_calendar_browser --noinput -v 2
+          python -m scripts.test_offline booking.test_populated_calendar_browser -v 2

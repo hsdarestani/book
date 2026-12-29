@@ -72,7 +72,7 @@ class MobileAdminFlowTests(TestCase):
             {'staff': self.staff.pk, 'date': self.day.isoformat(), 'cal_view': 'day'},
         )
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'name="appointment_time" step="900"')
+        self.assertContains(response, 'name="appointment_time" step="60"')
         self.assertContains(response, 'name="note_start" step="900"')
         self.assertContains(response, 'name="note_end" step="900"')
         self.assertContains(response, 'name="block_start" step="900"')

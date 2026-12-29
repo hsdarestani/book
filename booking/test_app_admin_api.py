@@ -64,6 +64,15 @@ class AppAdminApiTests(TestCase):
         self.appointment.refresh_from_db()
         self.assertEqual(self.appointment.status, 'confirmed')
 
+    def test_legacy_service_write_cannot_enable_buffers(self):
+        response = self.client.post(f"/api/mobile/app-admin/services/{self.service.pk}/",
+                                    {"buffer_minutes": 40}, content_type="application/json", **self.headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["service"]["buffer_minutes"], 0)
+        self.service.refresh_from_db()
+        self.assertEqual(self.service.buffer_minutes, 0)
+        self.assertEqual(self.service.reserved_duration, timedelta(minutes=30))
+
     def test_service_can_be_disabled_from_app(self):
         response = self.client.post(
             f'/api/mobile/app-admin/services/{self.service.pk}/',

@@ -75,7 +75,8 @@ class BookingClinicClockTests(TestCase):
                     slot = web.json()['slots'][0]
                     self.assertEqual(slot['label'], '18:30')
                     self.assertEqual(datetime.fromisoformat(slot['starts_at']), expected)
-                    self.assertEqual(mobile.json()['slots'], [slot['starts_at']])
+                    self.assertEqual(mobile.json()['slots'], [x['starts_at'] for x in web.json()['slots']])
+                    self.assertEqual(len(mobile.json()['slots']), 2)
                     booking = self.client.post(
                         reverse('booking:appointments'),
                         json.dumps({
@@ -90,7 +91,7 @@ class BookingClinicClockTests(TestCase):
                 self.assertEqual(booking.status_code, 201, booking.json())
                 item = Appointment.objects.get(public_id=booking.json()['appointment']['id'])
                 self.assertEqual(item.starts_at, expected)
-                self.assertEqual(item.ends_at - item.starts_at, timedelta(minutes=55))
+                self.assertEqual(item.ends_at - item.starts_at, timedelta(minutes=45))
                 self.client.force_login(self.admin)
                 with patch('booking.app_admin_api._verify_admin', return_value={'id': 1}):
                     native = self.client.get(
@@ -107,7 +108,7 @@ class BookingClinicClockTests(TestCase):
                 for response in (native, admin):
                     appointment = response.json()['appointments'][0]
                     self.assertEqual(appointment['start'], '18:30')
-                    self.assertEqual(appointment['end'], '19:25')
+                    self.assertEqual(appointment['end'], '19:15')
                     self.assertEqual(appointment['treatment_end'], '19:15')
 
     def test_slot_grid_skips_nonexistent_and_repeated_wall_times(self):
@@ -117,4 +118,4 @@ class BookingClinicClockTests(TestCase):
             with self.subTest(day=day), patch('django.utils.timezone.now', return_value=now):
                 slots = available_slots(self.service, self.staff, day)
             labels = [slot.strftime('%H:%M') for slot in slots]
-            self.assertEqual(labels, ['01:00', '01:15', '01:30', '01:45', '03:00'])
+            self.assertEqual(labels, ['01:00', '01:15', '01:30', '01:45', '03:00', '03:15'])

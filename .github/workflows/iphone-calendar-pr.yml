@@ -1,6 +1,8 @@
 name: Calendar iPhone regression (no deploy)
 
 on:
+  push:
+    branches: [fix/book-treatment-only-20261229]
   pull_request:
     paths:
       - "static/booking/admin.js"
@@ -38,6 +40,6 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Run complete Django regression suite before production merge
-        run: python manage.py test
+        run: python -m scripts.test_offline
       - name: Check Django system configuration
         run: python manage.py check
