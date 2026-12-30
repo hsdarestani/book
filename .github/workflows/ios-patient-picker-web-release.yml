@@ -1,0 +1,147 @@
+name: Guarded iOS patient picker web hotfix
+on:
+  push:
+    branches: [ops/release-ios-patient-picker-server-safe-20261231]
+    paths: ['.github/workflows/ios-patient-picker-web-release.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+env:
+  BOOK_BASELINE: 8b1df52f30bb68f55e70d24d2b67303f7389a4ef
+  BOOK_TARGET: a81c026c56041c56a4f2148456905e33bffbb262
+  QA_TARGET: 497d6d12392976f3f470c71ebe91572430cbea1e
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/github-script@v7
+        with:
+          script: |
+            const {data:run}=await github.rest.actions.getWorkflowRun({...context.repo,run_id:52852772958});
+            if(run.head_sha!==process.env.QA_TARGET || run.conclusion!=='success') core.setFailed('Required exact-revision PR CI did not pass');
+            const {data:ref}=await github.rest.git.getRef({...context.repo,ref:'heads/release/ios-patient-picker-server-safe-20261231'});
+            if(ref.object.sha!==process.env.BOOK_TARGET) core.setFailed('Release ref changed');
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BOOK_TARGET }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify exactly three web files
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "$QA_TARGET"
+          test "$(git rev-parse HEAD^)" = "$BOOK_BASELINE"
+          printf '%s\n' static/booking/admin-native-camera-v11.js static/booking/patient-upload-studio-v1.js templates/booking/app_management.html | sort >/tmp/scope
+          git diff --name-only "$BOOK_BASELINE" HEAD | sort | diff -u /tmp/scope -
+          for f in static/booking/admin-native-camera-v11.js static/booking/patient-upload-studio-v1.js; do
+            git show "$QA_TARGET:$f" | cmp "$f" -
+            node --check "$f"
+          done
+          python - <<'PY'
+          import os, re, subprocess
+          from pathlib import Path
+          path='templates/booking/app_management.html'
+          base=subprocess.check_output(['git','show',os.environ['BOOK_BASELINE']+':'+path])
+          for name in (b'patient-upload-studio-v1.js',b'admin-native-camera-v11.js'):
+              base,n=re.subn(rb'('+re.escape(name)+rb"' %}\?v=)[^\x22]+",rb'\g<1>20261231-ios-safe',base)
+              assert n==1
+          assert base==Path(path).read_bytes()
+          PY
+      - name: Validate isolated candidate and multipart browser flow
+        env:
+          DJANGO_DEBUG: '1'
+          DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,testserver
+        run: |
+          pip install -r requirements.txt playwright==1.56.0
+          python -m playwright install --with-deps chromium
+          python manage.py check
+          python manage.py test booking.test_patient_upload_studio booking.test_patient_uploads --noinput
+          git show "$QA_TARGET:scripts/test_patient_upload_ios_browser.py" > scripts/test_patient_upload_ios_browser.py
+          python scripts/test_patient_upload_ios_browser.py
+  deploy:
+    needs: verify
+    environment: production
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Apply web-only candidate with release lock and rollback
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          BOOK_BASELINE: ${{ env.BOOK_BASELINE }}
+          BOOK_TARGET: ${{ env.BOOK_TARGET }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          command_timeout: 15m
+          envs: BOOK_BASELINE,BOOK_TARGET
+          script: |
+            set -Eeuo pipefail
+            umask 077
+            app=/opt/aesthetic-book/app
+            backups=/opt/aesthetic-book/remediation-rollbacks
+            env_file=/etc/aesthetic-book.env
+            audit="$backups/ios-picker-$(date +%Y%m%d-%H%M%S)"
+            install -d -m 0700 "$audit"
+            exec 9>"$backups/release.lock"
+            flock -n 9
+            test "$(git -C "$app" rev-parse HEAD)" = "$BOOK_BASELINE"
+            git -C "$app" diff --cached --quiet
+            preserved=(static/booking/app.js static/booking/meta-pageview.js templates/booking/index.html)
+            printf ' M %s\n' "${preserved[@]}" | LC_ALL=C sort >"$audit/expected-local-edits"
+            git -C "$app" status --porcelain --untracked-files=no | LC_ALL=C sort | diff -u "$audit/expected-local-edits" -
+            (cd "$app"; sha256sum -- "${preserved[@]}") > "$audit/preserved"
+            test -f "$env_file" && test ! -L "$env_file"
+            systemctl is-active --quiet aesthetic-book
+            systemctl is-active --quiet aesthetic-book-alerts.timer
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+            git -C "$app" fetch --no-tags origin "$BOOK_TARGET"
+            test "$(git -C "$app" rev-parse "$BOOK_TARGET^")" = "$BOOK_BASELINE"
+            printf '%s\n' static/booking/admin-native-camera-v11.js static/booking/patient-upload-studio-v1.js templates/booking/app_management.html | LC_ALL=C sort > "$audit/allowed-files"
+            git -C "$app" diff --name-only "$BOOK_BASELINE" "$BOOK_TARGET" | LC_ALL=C sort | diff -u "$audit/allowed-files" -
+            test -d "$app/staticfiles"
+            cp -a -- "$app/staticfiles" "$audit/staticfiles.before"
+            switched=0
+            rollback() {
+              rc=$?
+              if ((rc!=0 && switched)); then
+                (umask 022; git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_BASELINE") || true
+                rm -rf -- "$app/staticfiles"
+                cp -a -- "$audit/staticfiles.before" "$app/staticfiles"
+                systemctl restart aesthetic-book || true
+                (cd "$app"; sha256sum --check "$audit/preserved") || true
+                curl -fsS --retry 4 --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null || true
+                echo "BOOK_IOS_PICKER_ROLLBACK=$BOOK_BASELINE"
+              fi
+              exit "$rc"
+            }
+            trap rollback EXIT
+            set -a
+            source "$env_file"
+            set +a
+            switched=1
+            (umask 022; git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_TARGET")
+            (cd "$app"; sha256sum --check "$audit/preserved")
+            cd "$app"
+            runuser -u aestheticbook --preserve-environment -- /opt/aesthetic-book/venv/bin/python manage.py check
+            runuser -u aestheticbook --preserve-environment -- bash -c 'umask 022; /opt/aesthetic-book/venv/bin/python manage.py collectstatic --noinput'
+            systemctl restart aesthetic-book
+            for attempt in {1..12}; do
+              if systemctl is-active --quiet aesthetic-book && curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null; then break; fi
+              sleep 2
+            done
+            systemctl is-active --quiet aesthetic-book
+            systemctl is-active --quiet aesthetic-book-alerts.timer
+            curl -fsS --max-time 8 https://book.a-esthetic.de/api/health/ >/dev/null
+            test "$(git rev-parse HEAD)" = "$BOOK_TARGET"
+            for f in admin-native-camera-v11.js patient-upload-studio-v1.js; do
+              hashed="$(python3 -c 'import json,sys; print(json.load(open("staticfiles/staticfiles.json"))["paths"]["booking/"+sys.argv[1]])' "$f")"
+              curl -fsS --retry 3 --max-time 10 --compressed "https://book.a-esthetic.de/static/$hashed?release=$BOOK_TARGET" | cmp - "static/booking/$f"
+            done
+            (cd "$app"; sha256sum --check "$audit/preserved")
+            echo "BOOK_IOS_PICKER_WEB_DEPLOYED=$BOOK_TARGET"
