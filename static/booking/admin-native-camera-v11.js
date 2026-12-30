@@ -62,6 +62,11 @@
 
   function assignFile(input, file) {
     if (!input || !file) return false;
+    if (input.closest('form')?.dataset.iosUploadFormdata === '1') {
+      const detail = { file, accepted: false };
+      input.dispatchEvent(new CustomEvent('patient-upload-native-file', { detail }));
+      return detail.accepted;
+    }
     try {
       const transfer = new DataTransfer();
       // Taking another photo must append, never erase images already chosen.
