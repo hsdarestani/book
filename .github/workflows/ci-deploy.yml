@@ -45,6 +45,7 @@ jobs:
           pip install playwright==1.56.0
           python -m playwright install --with-deps chromium
           python scripts/test_goae_reference_browser.py
+          python scripts/test_patient_upload_ios_browser.py
 
 
   production-release-notice:
