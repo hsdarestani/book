@@ -1,0 +1,52 @@
+name: Read-only web booking response audit
+on:
+  push:
+    branches: [diagnostics/web-booking-409-20270102]
+    paths: ['.github/workflows/diagnose-web-booking-409-20270102.yml']
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Count HTTP responses without patient data
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          script: |
+            set -eu
+            git -C /opt/aesthetic-book/app rev-parse --short HEAD
+            python3 - <<'PY'
+            import collections, datetime, gzip, pathlib, re, subprocess
+            counts=collections.Counter()
+            files=0
+            dates=('02/Jan/2027','01/Jan/2027')
+            for path in pathlib.Path('/var/log/nginx').glob('*access*'):
+                if not path.is_file(): continue
+                try:
+                    opener=gzip.open if path.suffix=='.gz' else open
+                    with opener(path,'rt',errors='replace') as f:
+                        for line in f:
+                            if not any(d in line for d in dates): continue
+                            m=re.search(r'\[(\d\d/Jan/2027):\d\d:\d\d:\d\d [^\]]+\].*?"POST /api/appointments/?(?:\?[^ ]*)? HTTP/[^"]+" (\d{3}) ',line)
+                            if m: counts[(m.group(1),m.group(2))]+=1
+                    files+=1
+                except (OSError, EOFError): pass
+            print('NGINX_LOGS_READ',files)
+            for (day,status),count in sorted(counts.items()):
+                print('WEB_BOOKING_HTTP',day,status,count)
+            p=subprocess.run(['journalctl','-u','aesthetic-book.service','--since','2027-01-01 00:00:00 UTC','--no-pager','-o','cat'],capture_output=True,text=True,timeout=45)
+            print('JOURNAL_READ',p.returncode==0)
+            matches=collections.Counter()
+            for line in p.stdout.splitlines():
+                if '/api/appointments/' not in line: continue
+                if 'Conflict:' in line: matches['conflict_warning']+=1
+                if 'Internal Server Error:' in line: matches['server_error_warning']+=1
+                m=re.search(r'"POST /api/appointments/?(?:\?[^ ]*)? HTTP/[^"]+" (\d{3})',line)
+                if m: matches['HTTP_'+m.group(1)]+=1
+            for kind,n in sorted(matches.items()): print('BACKEND_WEB_BOOKING',kind,n)
+            PY
