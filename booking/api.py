@@ -11,7 +11,7 @@ from django.views.decorators.http import require_GET, require_POST
 
 from .clinical_time import clinic_localdate, parse_appointment_start
 from .emails import send_booking_emails
-from .customer_identity import resolve_patient_identity
+from .customer_identity import resolve_web_booking_identity
 from .models import Customer, Service, StaffMember
 from .notifications import notify_booking_created, notify_admin_pending_created
 from .demo_booking_guard import is_blocked_demo_customer, blocked_demo_response, log_blocked_demo_booking
@@ -245,14 +245,15 @@ def appointments(request):
         first = str(data.get('first_name') or '').strip()[:80]
         last = str(data.get('last_name') or '').strip()[:80]
         phone = str(data.get('phone') or '').strip()[:40]
-        customer, conflict = resolve_patient_identity(
+        customer, conflict, preserve_identity = resolve_web_booking_identity(
             email=email, phone=phone, first_name=first, last_name=last)
         if conflict:
             return _error('identity_conflict', 'Patientendaten bitte mit der Praxis klären.', 409)
         if customer:
-            customer.first_name, customer.last_name = first, last
-            customer.phone, customer.email = phone, email
-            customer.save(update_fields=['first_name', 'last_name', 'phone', 'email', 'updated_at'])
+            if not preserve_identity:
+                customer.first_name, customer.last_name = first, last
+                customer.phone, customer.email = phone, email
+                customer.save(update_fields=['first_name', 'last_name', 'phone', 'email', 'updated_at'])
         else:
             customer = Customer.objects.create(
                 first_name=first, last_name=last, phone=phone, email=email)
