@@ -281,3 +281,47 @@ def resolve_patient_identity(*, email="", phone="", first_name="", last_name="")
             return same_name[0], ""
         return None, "phone_identity_conflict"
     return None, ""
+
+def resolve_web_booking_identity(*, email="", phone="", first_name="", last_name=""):
+    """Resolve a public booking, without using it to merge patient records.
+
+    Normal unambiguous contacts retain the original behavior. If the stricter
+    clinical resolver rejects legacy duplicate/contact collisions, rank all
+    contact candidates by the four fields actually supplied by public booking.
+    A unique strongest match needs at least three matching fields, including
+    the email used for confirmation. A competing equal score is never resolved
+    arbitrarily. Clinical ingestion remains strict; a collision resolution
+    must not overwrite any existing patient's identity data.
+    """
+    incoming = dict(email=email, phone=phone, first_name=first_name, last_name=last_name)
+    customer, conflict = resolve_patient_identity(**incoming)
+    if not conflict:
+        return customer, "", False
+
+    supplied = (
+        normalize_name(first_name), normalize_name(last_name),
+        normalize_email(email), normalize_phone(phone),
+    )
+    if not all(supplied):
+        return None, conflict, False
+
+    ranked = []
+    for candidate in Customer.objects.only(
+        "first_name", "last_name", "email", "phone"
+    ).iterator():
+        values = (
+            normalize_name(candidate.first_name), normalize_name(candidate.last_name),
+            normalize_email(candidate.email), normalize_phone(candidate.phone),
+        )
+        if not (values[2] == supplied[2] or values[3] == supplied[3]):
+            continue
+        score = sum(bool(a and a == b) for a, b in zip(supplied, values))
+        ranked.append((score, values[2] == supplied[2], candidate))
+
+    if not ranked:
+        return None, conflict, False
+    highest = max(item[0] for item in ranked)
+    winners = [item for item in ranked if item[0] == highest]
+    if highest >= 3 and len(winners) == 1 and winners[0][1]:
+        return winners[0][2], "", True
+    return None, conflict, False
