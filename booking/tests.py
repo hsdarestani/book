@@ -47,6 +47,70 @@ class BookingApiTests(TestCase):
             'privacy_accepted': True,
         }
 
+    def test_web_booking_disambiguates_legacy_duplicate_contacts(self):
+        from .customer_identity import resolve_patient_identity
+        payload = self.web_payload(self.future_slot())
+        canonical = Customer.objects.create(first_name='Anna', last_name='Muster',
+            email=payload['email'], phone='+4915100000000')
+        duplicate = Customer.objects.create(first_name='Another', last_name='Muster',
+            email=payload['email'], phone=payload['phone'])
+        shared_phone = Customer.objects.create(first_name='Other', last_name='Person',
+            email='other@example.com', phone=payload['phone'])
+        record = PatientRecord.objects.create(customer=canonical, kind='note', title='Existing record')
+        _, strict_conflict = resolve_patient_identity(email=payload['email'], phone=payload['phone'],
+            first_name=payload['first_name'], last_name=payload['last_name'])
+        self.assertEqual(strict_conflict, 'duplicate_email')
+        response = self.client.post('/api/appointments/', data=json.dumps(payload),
+            content_type='application/json', HTTP_IDEMPOTENCY_KEY='duplicate-resolved')
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(Appointment.objects.get().customer_id, canonical.pk)
+        self.assertEqual(Customer.objects.count(), 3)
+        canonical.refresh_from_db()
+        duplicate.refresh_from_db()
+        shared_phone.refresh_from_db()
+        record.refresh_from_db()
+        self.assertEqual(canonical.phone, '+4915100000000')
+        self.assertEqual(duplicate.first_name, 'Another')
+        self.assertEqual(shared_phone.email, 'other@example.com')
+        self.assertEqual(record.customer_id, canonical.pk)
+
+    def test_web_booking_refuses_equal_best_identity_matches(self):
+        payload = self.web_payload(self.future_slot())
+        for _ in range(2):
+            Customer.objects.create(first_name=payload['first_name'], last_name=payload['last_name'],
+                email=payload['email'], phone=payload['phone'])
+        response = self.client.post('/api/appointments/', data=json.dumps(payload),
+            content_type='application/json')
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(response.json()['error'], 'identity_conflict')
+        self.assertEqual(Appointment.objects.count(), 0)
+        self.assertEqual(Customer.objects.count(), 2)
+
+    def test_web_booking_unique_three_field_match_preserves_contact(self):
+        payload = self.web_payload(self.future_slot())
+        canonical = Customer.objects.create(first_name='Anna', last_name='Muster',
+            email=payload['email'], phone='+4915123456789')
+        Customer.objects.create(first_name='Other', last_name='Person',
+            email='other@example.com', phone=payload['phone'])
+        response = self.client.post('/api/appointments/', data=json.dumps(payload),
+            content_type='application/json')
+        self.assertEqual(response.status_code, 201, response.content)
+        self.assertEqual(Appointment.objects.get().customer_id, canonical.pk)
+        canonical.refresh_from_db()
+        self.assertEqual(canonical.phone, '+4915123456789')
+        self.assertEqual(Customer.objects.count(), 2)
+
+    def test_web_booking_refuses_shared_contacts_with_insufficient_name_evidence(self):
+        payload = self.web_payload(self.future_slot())
+        for first in ('Different', 'Other'):
+            Customer.objects.create(first_name=first, last_name='Person',
+                email=payload['email'], phone=payload['phone'])
+        response = self.client.post('/api/appointments/', data=json.dumps(payload),
+            content_type='application/json')
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(response.json()['error'], 'identity_conflict')
+        self.assertEqual(Appointment.objects.count(), 0)
+
     def test_health(self):
         response = self.client.get('/api/health/')
         self.assertEqual(response.status_code, 200)
