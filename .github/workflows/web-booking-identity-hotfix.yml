@@ -1,0 +1,96 @@
+name: Guarded web booking identity hotfix
+on:
+  push:
+    branches: [ops/web-booking-identity-release-20270102]
+    paths: ['.github/workflows/web-booking-identity-hotfix.yml']
+permissions:
+  contents: read
+concurrency:
+  group: aesthetic-book-production
+  cancel-in-progress: false
+env:
+  BOOK_BASELINE: a81c026c56041c56a4f2148456905e33bffbb262
+  BOOK_TARGET: 4be66542bc49ee515a8f98fc1928e2020dc6f9db
+jobs:
+  rehearse:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BOOK_TARGET }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Verify booking and identity regression tests
+        env:
+          DJANGO_DEBUG: '1'
+          DJANGO_ALLOWED_HOSTS: '127.0.0.1,localhost,testserver,aesthetic-synthetic.test'
+        run: |
+          python manage.py check
+          python manage.py makemigrations --check --dry-run
+          python manage.py test booking.tests.BookingApiTests booking.test_duplicate_patient_safety booking.test_mobile_booking_recovery --noinput
+  release:
+    needs: rehearse
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Activate pinned code-only release with rollback
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          BOOK_BASELINE: ${{ env.BOOK_BASELINE }}
+          BOOK_TARGET: ${{ env.BOOK_TARGET }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          port: ${{ secrets.SERVER_PORT }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          envs: BOOK_BASELINE,BOOK_TARGET
+          command_timeout: 7m
+          script: |
+            set -Eeuo pipefail
+            umask 022
+            app=/opt/aesthetic-book/app
+            backups=/opt/aesthetic-book/remediation-rollbacks
+            exec 9>"$backups/release.lock"
+            flock -n 9
+            test "$(git -C "$app" rev-parse HEAD)" = "$BOOK_BASELINE"
+            git -C "$app" diff --cached --quiet
+            git -C "$app" diff --quiet "$BOOK_BASELINE" -- booking/api.py booking/customer_identity.py booking/tests.py
+            git -C "$app" fetch --no-tags origin refs/heads/release/web-booking-identity-20270102
+            test "$(git -C "$app" rev-parse FETCH_HEAD)" = "$BOOK_TARGET"
+            git -C "$app" merge-base --is-ancestor "$BOOK_BASELINE" "$BOOK_TARGET"
+            expected="$(printf '%s\n' booking/api.py booking/customer_identity.py booking/tests.py)"
+            test "$(git -C "$app" diff --name-only "$BOOK_BASELINE" "$BOOK_TARGET" | LC_ALL=C sort)" = "$expected"
+            overlay="$(git -C "$app" diff --binary | sha256sum)"
+            changed=0
+            healthy() {
+              for i in $(seq 1 20); do
+                if systemctl is-active --quiet aesthetic-book.service && curl --silent --show-error --fail --max-time 4 https://book.a-esthetic.de/api/health/ >/dev/null; then return 0; fi
+                sleep 2
+              done
+              return 1
+            }
+            rollback() {
+              result=$?
+              trap - ERR
+              if [ "$changed" = 1 ]; then
+                git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_BASELINE" && systemctl restart aesthetic-book.service && healthy && echo 'ROLLBACK_HEALTHY' || echo 'ROLLBACK_REQUIRES_ATTENTION'
+              fi
+              exit "$result"
+            }
+            trap rollback ERR
+            healthy
+            git -C "$app" switch --no-overwrite-ignore --detach "$BOOK_TARGET"
+            changed=1
+            test "$(git -C "$app" diff --binary | sha256sum)" = "$overlay"
+            cd "$app"
+            runuser -u aestheticbook -- bash -c 'set -a; source /etc/aesthetic-book.env; set +a; /opt/aesthetic-book/venv/bin/python manage.py check'
+            systemctl restart aesthetic-book.service
+            healthy
+            test "$(git -C "$app" rev-parse HEAD)" = "$BOOK_TARGET"
+            test "$(git -C "$app" diff --binary | sha256sum)" = "$overlay"
+            trap - ERR
+            echo "BOOK_RELEASE_HEALTHY=$BOOK_TARGET"
+            echo 'PRODUCTION_OVERLAYS_UNCHANGED'
+            echo 'NO_DATABASE_MIGRATIONS_OR_PATIENT_MUTATIONS'
