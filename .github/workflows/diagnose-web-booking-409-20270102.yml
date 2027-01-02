@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
-      - name: Establish one-time encrypted diagnostic channel
+      - name: Resolve identity read-only and encrypt response
         uses: appleboy/ssh-action@v1.2.0
         with:
           host: ${{ secrets.SERVER_HOST }}
@@ -18,11 +18,37 @@ jobs:
           port: ${{ secrets.SERVER_PORT }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           script: |
-            set -eu
+            set -euo pipefail
             umask 077
             d=/tmp/bookdiag-c5215c15ffd98aa8badb23ae
-            mkdir -m 700 "$d"
-            openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$d/query.key" 2>/dev/null
-            printf 'QUERY_PUB='
-            openssl pkey -in "$d/query.key" -pubout | base64 -w0
-            printf '\n'
+            test -f "$d/query.key"
+            trap 'rm -rf -- "$d"' EXIT
+            printf '%s' 'LS0tLS1CRUdJTiBQVUJMSUMgS0VZLS0tLS0KTUlJQm9qQU5CZ2txaGtpRzl3MEJBUUVGQUFPQ0FZOEFNSUlCaWdLQ0FZRUF6UWNMbTdUZG9KRHlrajY0MFhQcAp6bjVBQVhDR1Y3bGNCQWVlYzRCbEo5OWNLdlBZZ2xJakROZEhpSnV3eVpLWlord1RUa3BMdkZud1p4dDdnSFl1CnhrK3pNbGFGZTlZWFlPcHB2WlJacEhza3VmbzdtVWxFd2FRaGRrMkZUQkRHemc3cTB5NlV0LzdwN0RmdndFczEKejUydUp3YnlxcDdhYjhhME5ybHNkbzNwSysyY21LTkZOb0Y4ZWcxRi9oS0xkSThITkNjTUtDbkVnMU5kc0RtWgozYmpGUjY3NHZCaDlsemFyUU92bjdNQmE3QjJLNitNbjBiZnFFdmRZRTUyWlBHblJWdDV6aUxNQXNCWm84cDV5Cjl0dGM5NnVWY01ybkpuSUlxTTN0SXE1R3hkY29kT0xNaTBldnNMb2xzR1Zrb2VacHNhQnFGMStwSlF2b0wraCsKSGRsY1FEY2M4VGRHaTdpYjZQdDQrWnFxbTY4KzgzcWRReXZ5aTJBU3lERHVFYVkwK0p3dzB0MXArdGF0N2EzawpWT2x0RlhXVWg3Yk4yY2FiSGdZeUV5em1WT0w2RWpYRUdldlFBSzNsUit5blR3aHl6eXNzdC80U3BSWWNKOG1yCjExNVJ6WGlsZGc0VVdjcllnanpxcG5BMXRqcTZzRE80aVFWNjBaVmNxYm5sQWdNQkFBRT0KLS0tLS1FTkQgUFVCTElDIEtFWS0tLS0tCg==' | base64 -d > "$d/reply.pub"
+            py=$(cat <<'PY'
+            import sys,json
+            from datetime import datetime
+            from django.db import connection,transaction
+            from booking.models import Customer,Appointment
+            from booking.customer_identity import normalize_email,normalize_phone,normalize_name,resolve_patient_identity
+            try:
+                q=json.loads(sys.stdin.read())
+                with transaction.atomic():
+                    with connection.cursor() as cur: cur.execute("SET TRANSACTION READ ONLY")
+                    e=normalize_email(q["email"]); p=normalize_phone(q["phone"])
+                    fn=normalize_name(q["first_name"]); ln=normalize_name(q["last_name"])
+                    def same_name(row): return normalize_name(row.first_name)==fn and normalize_name(row.last_name)==ln
+                    emails=list(Customer.objects.filter(email__iexact=e))
+                    phones=[c for c in Customer.objects.exclude(phone="") if normalize_phone(c.phone)==p]
+                    ids=set(c.pk for c in emails+phones)
+                    resolved,reason=resolve_patient_identity(**q)
+                    matches=list(Appointment.objects.filter(customer_id__in=ids,starts_at=datetime.fromisoformat("2027-01-09T15:30:00+00:00")).order_by("created_at")[:3])
+                    result={"reason":reason,"email":len(emails),"phone":len(phones),"email_name":sum(same_name(c) for c in emails),"phone_name":sum(same_name(c) for c in phones),"overlap":len(set(c.pk for c in emails)&set(c.pk for c in phones)),"appointments":[[a.source,a.status,a.created_at.isoformat()[:19],a.customer_id in [c.pk for c in emails]] for a in matches]}
+                    transaction.set_rollback(True)
+                print(json.dumps(result,separators=(",",":")))
+            except Exception as exc:
+                print(json.dumps({"error":type(exc).__name__}))
+            PY
+            )
+            cd /opt/aesthetic-book/app
+            result=$(printf '%s' 'mxRIO+AqKz5QSqPOIYpOczrJmv1Jwpio57yj8pVHPEeLRb1F1osqguySzrzlXYcV94zMk/1x1Xeer4OP8euEcboLTceufODVOBqRsSNFOb5qQZu6xb9sMWJLkLVRbIRaZVEdQo0EC6keI8Dg72/gpAXxSmDMomG3b7EPyYqiI6nSOT+6TKstAWMWt56+m8iQtHwo/6h3bxQtqubJr9zMM55M/+dHzzafRjbHhwadcj1tsGNIdg8dhbKAvyAUywulEF8dlwGM1LiEzPbDOnBrDn4yP2uK77UW/vVODxZ5o2LnXdgRYZoKWFwdqptyYTi7cQLbHajcBDw6pxY4b7SPV/UCdp0B9mZ5oyt2Swuq7uPCWC3lDUm8pOOeMrC3r7i6E0+Cs7PVQEWDZoO1CrCwqq3j86l+FN4Xa+XqL9I2UCx3M2sb7BYXj2cWUiWpaUkuopVPqaDP601rrId3kGWZbdSmNIx9GgKBEomXwjvjH0JWJbvTm1uaPPrI+X5Pivwd' | base64 -d | openssl pkeyutl -decrypt -inkey "$d/query.key" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 | runuser -u aestheticbook -- bash -c 'set -a; source /etc/aesthetic-book.env; set +a; exec /opt/aesthetic-book/venv/bin/python manage.py shell -c "$1"' _ "$py" | openssl pkeyutl -encrypt -pubin -inkey "$d/reply.pub" -pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 | base64 -w0)
+            printf 'ENCRYPTED_RESULT=%s\n' "$result"
